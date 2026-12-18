@@ -4,7 +4,8 @@
   color-scheme: light dark;
   --paper: light-dark(#ffffff, #161415);
   --side: light-dark(#faf9f9, #1b191a);
-  --raised: light-dark(#ffffff, #211f20);
+  --raised: light-dark(#ffffff, #242122);
+  --lane: light-dark(#f4f2f3, #1b191a);
   --hover: light-dark(rgb(40 20 25 / 0.045), rgb(255 245 248 / 0.06));
   --line: light-dark(#ebe8e9, #2c292a);
   --ink: light-dark(#1d1a1b, #ece9ea);
@@ -17,6 +18,7 @@
   --color-paper: var(--paper);
   --color-side: var(--side);
   --color-raised: var(--raised);
+  --color-lane: var(--lane);
   --color-hover: var(--hover);
   --color-line: var(--line);
   --color-ink: var(--ink);
@@ -26,6 +28,7 @@
   --font-sans: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo",
     "Segoe UI", sans-serif;
   --animate-fade: fade 120ms ease-out;
+  --animate-late: fade 200ms ease-out 250ms backwards;
   --animate-rise: rise 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
   --animate-slide: slide 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
 
@@ -159,6 +162,23 @@
       inset: -4px;
     }
   }
+}
+
+/* 보드의 카드. 레인 위에 놓인 종이처럼, 테두리와 옅은 그림자만 쓴다. */
+@utility card {
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--raised);
+  box-shadow: 0 1px 2px rgb(30 10 15 / 0.05);
+  transition: border-color 120ms;
+  @media (hover: hover) {
+    &:hover {
+      border-color: color-mix(in oklab, var(--ink) 28%, var(--line));
+    }
+  }
+}
+@utility card-on {
+  border-color: var(--ink) !important;
 }
 
 @utility scroll-quiet {

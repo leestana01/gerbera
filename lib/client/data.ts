@@ -26,6 +26,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+const isOutage = (error: unknown) => error instanceof RequestError && [0, 502, 503, 504].includes(error.status);
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -37,7 +38,7 @@ async function persist<T>(send: () => Promise<T>): Promise<T> {
     try {
       return await send();
     } catch (error) {
-      if (!(error instanceof RequestError && [0, 502, 503, 504].includes(error.status))) throw error;
+      if (!isOutage(error)) throw error;
       if (delay === 2000) toast("연결이 불안정해요. 저장을 다시 시도하고 있어요.");
       await wait(delay);
     }
@@ -54,13 +55,25 @@ export const post = <T = unknown>(url: string, body: unknown = {}) =>
     body: JSON.stringify(body),
   });
 
-const fetcher = <T>(url: string) => request<T>(url);
+/** 서버가 잠깐 닿지 않은 것이라면 오류를 보이기 전에 조용히 다시 읽는다. */
+async function fetcher<T>(url: string): Promise<T> {
+  for (const delay of [400, 1200]) {
+    try {
+      return await request<T>(url);
+    } catch (error) {
+      if (!isOutage(error)) throw error;
+      await wait(delay);
+    }
+  }
+  return request<T>(url);
+}
 
 export const BOOTSTRAP = "/api/bootstrap";
 export const MY = "/api/my";
 export const NOTICES = "/api/notices";
 export const timelineKey = (cardId: string) => `/api/cards/${cardId}/timeline`;
 export const boardKey = (id: string) => `/api/boards/${id}`;
+export const shareKey = (id: string) => `/api/boards/${id}/share`;
 
 /* ── 쓰기 ─────────────────────────────────────────────────────────────
  * 화면에 먼저 반영하고(applyOp) 요청은 순서대로 보낸다. 보낸 것이 모두 끝나면
@@ -68,6 +81,8 @@ export const boardKey = (id: string) => `/api/boards/${id}`;
 
 let queue: Promise<unknown> = Promise.resolve();
 let pending = 0;
+/** 저장 중에 다른 사람의 변경 알림이 와서 다시 읽기를 미뤄 둔 상태 */
+let stale = false;
 const touched = new Set<string>();
 
 const options: SWRConfiguration = {
@@ -75,29 +90,58 @@ const options: SWRConfiguration = {
   shouldRetryOnError: (error) => !(error instanceof RequestError && [401, 403, 404].includes(error.status)),
 };
 
-export type Result<T> = { ok: true; data: T } | { ok: false };
+export type Result = { ok: boolean };
 
-export function dispatch<T = unknown>(op: Op, scheduleId: string | null, me: string): Promise<Result<T>> {
+export function dispatch(op: Op, scheduleId: string | null, me: string): Promise<Result> {
   if (scheduleId) {
     const key = boardKey(scheduleId);
     touched.add(key);
     mutate<Board>(key, (board) => board && applyOp(board, op, me), { revalidate: false });
   }
   pending++;
-  const request = queue.then(() => persist(() => post<{ data: T }>("/api/ops", op)));
+  const request = queue.then(() => persist(() => post("/api/ops", op)));
   queue = request.catch(() => {});
   return request
-    .then(({ data }): Result<T> => ({ ok: true, data }))
-    .catch((error: Error): Result<T> => {
+    .then((): Result => ({ ok: true }))
+    .catch((error: Error): Result => {
       toast(error.message);
       return { ok: false };
     })
     .finally(() => {
       if (--pending > 0) return;
       for (const key of [...touched, BOOTSTRAP, MY]) mutate(key);
-      mutate((key) => typeof key === "string" && /^\/api\/(cards|boards\/\w+\/trash)/.test(key));
+      mutate((key) => typeof key === "string" && (stale ? key.startsWith("/api/") : /^\/api\/(cards|boards\/\w+\/(trash|share))/.test(key)));
+      stale = false;
       touched.clear();
     });
+}
+
+/** 저장을 기다리지 않고 빈 보드를 바로 열 수 있게, 서버가 만들 상태를 미리 채워 둔다. */
+export function createSchedule(
+  session: Bootstrap, name: string, parentId: string | null, parent?: Board,
+): { id: string; saved: Promise<Result> } {
+  const id = uid();
+  const { user } = session;
+  const inherited = (parent?.members ?? []).map((m) => ({ ...m, inherited: true }));
+  const boss = inherited.some((m) => m.id === user.id && m.role === "manager");
+  mutate<Board>(
+    boardKey(id),
+    {
+      id, name, parentId, role: "manager", requests: 0, cards: [],
+      members: boss ? inherited : [{ ...user, role: "manager", inherited: false }, ...inherited.filter((m) => m.id !== user.id)],
+    },
+    { revalidate: false },
+  );
+  mutate<Bootstrap>(
+    BOOTSTRAP,
+    { user, unread: session.unread, invitations: session.invitations, schedules: [...session.schedules, { id, parentId, name, role: "manager", mine: 0 }] },
+    { revalidate: false },
+  );
+  const saved = dispatch({ type: "schedule.create", id, parentId, name }, id, user.id).then((result) => {
+    if (!result.ok) mutate(boardKey(id), undefined, { revalidate: false });
+    return result;
+  });
+  return { id, saved };
 }
 
 /** 저장이 끝나지 않았는데 창을 닫으려 하면 한 번 묻는다. */
@@ -111,7 +155,8 @@ export function guardUnload(): () => void {
 
 export function subscribe(): () => void {
   const refreshAll = () => {
-    if (pending === 0) mutate((key) => typeof key === "string" && key.startsWith("/api/"));
+    if (pending > 0) stale = true;
+    else mutate((key) => typeof key === "string" && key.startsWith("/api/"));
   };
   let source: EventSource;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -147,6 +192,11 @@ export function subscribe(): () => void {
 
 export const useBootstrap = (fallbackData?: Bootstrap) =>
   useSWR<Bootstrap, RequestError>(BOOTSTRAP, fetcher, { ...options, fallbackData });
-export const useBoard = (id: string) => useSWR<Board, RequestError>(boardKey(id), fetcher, options);
+export const useBoard = (id: string) => 
+  useSWR<Board, RequestError>(boardKey(id), fetcher, {
+    ...options,
+    // 저장 중인 보드만 되돌아가지 않게 막는다. 다른 보드로 옮겨 갔다면 바로 읽어야 한다.
+    isPaused: () => pending > 0 && touched.has(boardKey(id)),
+  });
 export const useMyCards = () => useSWR<MyCard[], RequestError>(MY, fetcher, options);
 export const useRemote = <T>(key: string | null) => useSWR<T, RequestError>(key, fetcher, { keepPreviousData: true });

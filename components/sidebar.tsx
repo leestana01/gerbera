@@ -1,13 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { useState, type ReactNode } from "react";
-import { post, uid } from "@/lib/client/data";
+import { post } from "@/lib/client/data";
 import { toast } from "@/lib/client/toast";
 import type { ScheduleNode } from "@/lib/types";
 import { Bell, Chevron, Folder, FolderOpen, Inbox, Logo, Plus, Search } from "./icons";
-import { pathOf, useAct, useSession } from "./session";
+import { pathOf, useCreateSchedule, useSession } from "./session";
 import { AddInput, Avatar, cx, MenuItem, Popup } from "./ui";
 
 const row = "flex h-8 items-center gap-2 rounded-md px-2 pointer-coarse:h-11";
@@ -16,21 +16,19 @@ const Count = ({ n }: { n: number }) =>
   n > 0 ? <span className="text-xs text-faint tabular-nums" aria-label={`내 할 일 ${n}개`}>{n}</span> : null;
 
 export function Sidebar({ onFind, onNotices, onAccount }: { onFind: () => void; onNotices: () => void; onAccount: () => void }) {
-  const { user, schedules, unread } = useSession();
+  const { user, schedules, unread, invitations } = useSession();
+  const news = unread + invitations.length;
   const pathname = usePathname();
-  const router = useRouter();
-  const act = useAct(null);
+  const createSchedule = useCreateSchedule();
   const currentId = pathname.startsWith("/s/") ? pathname.slice(3) : null;
   // 사용자가 직접 접거나 편 것만 기억하고, 나머지는 현재 위치까지 펼쳐 둔다.
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const [addingIn, setAddingIn] = useState<string | null>(null); // "root" 또는 상위 일정 id
   const ancestors = new Set(currentId ? pathOf(schedules, currentId).slice(0, -1).map((s) => s.id) : []);
 
-  async function create(name: string, parentId: string | null) {
-    const id = uid();
+  function create(name: string, parentId: string | null) {
     setAddingIn(null);
-    const result = await act({ type: "schedule.create", id, parentId, name });
-    if (result.ok) router.push(`/s/${id}`);
+    createSchedule(name, parentId);
   }
 
   const addRow = (parentId: string | null, depth: number) =>
@@ -114,7 +112,7 @@ export function Sidebar({ onFind, onNotices, onAccount }: { onFind: () => void; 
         <button onClick={onNotices} className={cx(row, "w-full text-left hover:bg-hover")}>
           <Bell className="flex-none text-soft" />
           <span className="flex-1">알림</span>
-          {unread > 0 && <span className="text-xs font-semibold text-gerbera tabular-nums" aria-label={`새 알림 ${unread}개`}>{unread > 99 ? "99+" : unread}</span>}
+          {news > 0 && <span className="text-xs font-semibold text-gerbera tabular-nums" aria-label={`새 알림 ${news}개`}>{news > 99 ? "99+" : news}</span>}
         </button>
         <button onClick={onFind} className={cx(row, "w-full text-left hover:bg-hover")}>
           <Search className="flex-none text-soft" />
@@ -131,11 +129,7 @@ export function Sidebar({ onFind, onNotices, onAccount }: { onFind: () => void; 
       <ul className="scroll-quiet min-h-0 flex-1 overflow-y-auto px-2 pb-4">
         {renderTree(null, 0)}
         {addRow(null, 0) && <li>{addRow(null, 0)}</li>}
-        {schedules.length === 0 && addingIn !== "root" && (
-          <li>
-            <button className={cx(row, "w-full text-faint hover:bg-hover")} onClick={() => setAddingIn("root")}>첫 일정 만들기</button>
-          </li>
-        )}
+        {schedules.length === 0 && addingIn !== "root" && <li className="px-2 py-1 text-faint">아직 없어요</li>}
       </ul>
       <div className="flex-none border-t border-line p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
         <Popup

@@ -2,16 +2,17 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { mutate } from "swr";
-import { MY, uid, useMyCards } from "@/lib/client/data";
+import { MY, useMyCards } from "@/lib/client/data";
 import { dayLabel, today } from "@/lib/client/date";
 import { toast } from "@/lib/client/toast";
 import type { MyCard, Status } from "@/lib/types";
 import { Header } from "./header";
 import { StatusGlyph } from "./icons";
-import { useAct, useSession } from "./session";
-import { AddInput, cx, StatusMenu } from "./ui";
+import { Invitations } from "./invitations";
+import { useAct, useCreateSchedule, useSession } from "./session";
+import { cx, StatusMenu } from "./ui";
 
 function group(cards: MyCard[]) {
   const now = today();
@@ -27,14 +28,21 @@ function group(cards: MyCard[]) {
 export function MyWork() {
   const { schedules } = useSession();
   const { data: cards, error, mutate: retry } = useMyCards();
+  if (schedules.length === 0) {
+    return (
+      <>
+        <Header><span /></Header>
+        <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto px-5 pb-[8dvh]"><FirstSchedule /></div>
+      </>
+    );
+  }
   return (
     <>
       <Header><h1 className="font-semibold">내 작업</h1></Header>
       <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto px-6 pb-[calc(2rem+env(safe-area-inset-bottom))] max-md:px-4">
         <div className="max-w-2xl">
-          {schedules.length === 0 ? (
-            <FirstSchedule />
-          ) : error && !cards ? (
+          <Invitations className="pt-4" />
+          {error && !cards ? (
             <p className="pt-10 text-soft">{error.message} <button className="text-ink underline underline-offset-4" onClick={() => retry()}>다시 시도</button></p>
           ) : cards?.length === 0 ? (
             <p className="pt-10 text-soft">지금 맡은 일이 없어요. 일정을 열어 카드를 만들면 여기에 모입니다.</p>
@@ -87,30 +95,45 @@ function Row({ card }: { card: MyCard }) {
   );
 }
 
+const IDEAS = ["팀 업무", "신제품 출시", "개인 할 일"];
+
 function FirstSchedule() {
-  const { user } = useSession();
-  const act = useAct(null);
+  const { user, invitations } = useSession();
+  const create = useCreateSchedule();
   const router = useRouter();
-  const [busy, setBusy] = useState(false);
+  // 아직 보드를 연 적이 없는 사람이다. 이름을 적는 동안 보드 화면의 코드를 미리 받아 둔다.
+  useEffect(() => router.prefetch("/s/new"), [router]);
+  const [name, setName] = useState("");
+  const submit = (value: string) => value.trim() && create(value.trim(), null);
   return (
-    <div className="pt-[14dvh]">
-      <h2 className="text-2xl font-semibold tracking-tight">{user.name}님, 첫 일정을 만들어 볼까요?</h2>
-      <p className="mt-2 text-soft">일정마다 칸반 보드가 하나씩 있고, 폴더처럼 일정 안에 일정을 넣을 수 있어요.</p>
-      <AddInput
-        autoFocus
-        disabled={busy}
-        aria-label="일정 이름"
-        placeholder="일정 이름을 적고 Enter"
-        maxLength={60}
-        className="field mt-8 text-lg"
-        onAdd={async (name) => {
-          setBusy(true);
-          const id = uid();
-          const result = await act({ type: "schedule.create", id, parentId: null, name });
-          if (result.ok) router.push(`/s/${id}`);
-          else setBusy(false);
+    <div className="mx-auto flex min-h-full w-full max-w-md flex-col justify-center py-10">
+      <h1 className="text-center text-2xl font-semibold tracking-tight text-balance">
+        {invitations.length > 0 ? "초대가 도착했어요" : `${user.name}님, 반가워요`}
+      </h1>
+      <Invitations className="mt-6" />
+      <p className={cx("text-center text-soft text-balance", invitations.length > 0 ? "mt-6" : "mt-2")}>
+        {invitations.length > 0 ? "직접 새 일정을 만들 수도 있어요." : "첫 일정의 이름을 정하면 칸반 보드가 바로 열려요."}
+      </p>
+      <form
+        className="mt-6 flex items-center gap-2 rounded-xl border border-line bg-raised p-1.5 pl-4 focus-within:border-ink"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit(name);
         }}
-      />
+      >
+        <input
+          autoFocus={invitations.length === 0}
+          aria-label="일정 이름" placeholder="일정 이름" maxLength={60} autoComplete="off" enterKeyHint="go"
+          value={name} onChange={(e) => setName(e.target.value)}
+          className="h-10 min-w-0 flex-1 bg-transparent text-base"
+        />
+        <button disabled={!name.trim()} className="btn h-10 bg-ink text-paper hover:opacity-90">만들기</button>
+      </form>
+      <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 text-xs text-soft">
+        {IDEAS.map((idea) => (
+          <button key={idea} className="h-8 rounded-full border border-line px-3 hover:border-ink hover:text-ink pointer-coarse:h-10" onClick={() => submit(idea)}>{idea}</button>
+        ))}
+      </div>
     </div>
   );
 }

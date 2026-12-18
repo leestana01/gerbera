@@ -6,14 +6,16 @@ import { useState, type ReactNode } from "react";
 import { post } from "@/lib/client/data";
 import { setPendingSignup, usePendingSignup } from "@/lib/client/pending-signup";
 import { CodeForm, EmailField, ErrorText, Field, NewPasswordFields, PasswordField, text, useSubmit } from "./form";
+import { safeNext } from "@/lib/next-path";
 import { cx } from "./ui";
 
-/** 우리 사이트 안의 경로만 허용한다. */
-function useNext() {
-  const next = useSearchParams().get("next");
-  return next && /^\/(?![/\\])/.test(next) ? next : "/";
-}
-const withNext = (path: string, next: string) => (next === "/" ? path : `${path}?next=${encodeURIComponent(next)}`);
+const useNext = () => safeNext(useSearchParams().get("next"));
+/** 초대 메일에서 왔다면 초대받은 이메일이 채워져 있다. */
+const useEmailHint = () => useSearchParams().get("email") ?? "";
+const withNext = (path: string, next: string, email = "") => {
+  const query = new URLSearchParams({ ...(next !== "/" && { next }), ...(email && { email }) }).toString();
+  return query ? `${path}?${query}` : path;
+};
 // 이전 사용자의 화면과 캐시가 남지 않도록 페이지를 새로 연다.
 const enter = (path: string) => window.location.replace(path);
 
@@ -28,6 +30,7 @@ const form = "flex flex-col gap-5";
 
 export function LoginForm() {
   const next = useNext();
+  const hint = useEmailHint();
   const { busy, error, onSubmit } = useSubmit(async (data) => {
     await post("/api/auth/signin", {
       email: text(data, "email"), password: text(data, "password"), remember: data.has("remember"),
@@ -38,7 +41,7 @@ export function LoginForm() {
   return (
     <form onSubmit={onSubmit} className={form}>
       <Title>로그인</Title>
-      <EmailField autoComplete="username" className="text-base" />
+      <EmailField autoComplete="username" className="text-base" defaultValue={hint} />
       <PasswordField label="비밀번호" name="password" autoComplete="current-password" className="text-base" />
       <div className="flex items-center justify-between text-soft">
         <label className="flex items-center gap-2 pointer-coarse:min-h-9">
@@ -48,13 +51,14 @@ export function LoginForm() {
       </div>
       <ErrorText>{error}</ErrorText>
       <Submit busy={busy}>{busy ? "로그인하는 중" : "로그인"}</Submit>
-      <p className="text-center text-soft">처음이신가요? <TextLink href={withNext("/signup", next)}>계정 만들기</TextLink></p>
+      <p className="text-center text-soft">처음이신가요? <TextLink href={withNext("/signup", next, hint)}>계정 만들기</TextLink></p>
     </form>
   );
 }
 
 export function SignupForm() {
   const next = useNext();
+  const hint = useEmailHint();
   const pending = usePendingSignup();
   const { busy, error, onSubmit } = useSubmit(async (data) => {
     const email = text(data, "email").trim().toLowerCase();
@@ -85,11 +89,11 @@ export function SignupForm() {
       <form onSubmit={onSubmit} className={cx(form, pending && "hidden")}>
         <Title>계정 만들기</Title>
         <Field label="이름" name="name" required maxLength={30} autoComplete="name" pattern=".*\S.*" title="이름을 적어 주세요" placeholder="동료에게 보이는 이름" className="text-base" />
-        <EmailField className="text-base" hint="로그인과 비밀번호 찾기에 써요" />
+        <EmailField className="text-base" defaultValue={hint} hint={hint ? "초대받은 이메일이에요. 이 주소로 가입해야 바로 참여할 수 있어요" : "로그인과 비밀번호 찾기에 써요"} />
         <NewPasswordFields className="text-base" />
         <ErrorText>{error}</ErrorText>
         <Submit busy={busy}>{busy ? "메일 보내는 중" : "인증 메일 받기"}</Submit>
-        <p className="text-center text-soft">이미 계정이 있나요? <TextLink href={withNext("/login", next)}>로그인</TextLink></p>
+        <p className="text-center text-soft">이미 계정이 있나요? <TextLink href={withNext("/login", next, hint)}>로그인</TextLink></p>
       </form>
     </>
   );

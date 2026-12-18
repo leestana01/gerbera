@@ -3,14 +3,10 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useRemote } from "@/lib/client/data";
-import { toast } from "@/lib/client/toast";
 import { timeLabel } from "@/lib/client/date";
-import type { Board, InviteInfo, Member, Role, TrashedCard } from "@/lib/types";
-import { Link as LinkIcon } from "./icons";
+import type { Board, TrashedCard } from "@/lib/types";
 import { flatten, useAct, useSession } from "./session";
-import { Avatar, Confirm, Dialog, Editable, MenuCheck, MenuItem, MenuLine, Popup } from "./ui";
-
-const ROLE: Record<Role, string> = { manager: "관리자", member: "멤버" };
+import { Confirm, Dialog, Editable } from "./ui";
 
 export function ScheduleDialog({ board, open, onClose }: { board: Board; open: boolean; onClose: () => void }) {
   const { schedules, user } = useSession();
@@ -56,17 +52,6 @@ export function ScheduleDialog({ board, open, onClose }: { board: Board; open: b
             </label>
           )}
 
-          <h3 className="mt-6 mb-1 text-xs text-faint">멤버 {board.members.length}</h3>
-          <ul>
-            {board.members.map((m) => (
-              <li key={m.id} className="flex min-h-10 items-center gap-2.5">
-                <Avatar user={m} size={24} />
-                <span className="min-w-0 flex-1 truncate">{m.name} <span className="text-xs text-faint">{m.email}</span></span>
-                <RoleControl member={m} editable={manager && !m.inherited && m.id !== user.id} board={board} />
-              </li>
-            ))}
-          </ul>
-          {manager && open && <Invite board={board} />}
           {manager && open && <Trash board={board} />}
 
           <div className="mt-6 flex gap-4 border-t border-line pt-4 text-soft">
@@ -98,33 +83,6 @@ export function ScheduleDialog({ board, open, onClose }: { board: Board; open: b
   );
 }
 
-function RoleControl({ member, editable, board }: { member: Member; editable: boolean; board: Board }) {
-  const act = useAct(board.id);
-  const [removing, setRemoving] = useState(false);
-  if (!editable) {
-    return <span className="text-soft" title={member.inherited ? "상위 일정에서 물려받은 권한" : undefined}>{ROLE[member.role]}{member.inherited && " · 상위"}</span>;
-  }
-  const setRole = (role: Role) => member.role !== role && act({ type: "member.role", scheduleId: board.id, userId: member.id, role });
-  return (
-    <>
-    <Popup align="end" trigger={<button className="-mr-2 h-8 rounded-md px-2 text-soft hover:bg-hover hover:text-ink pointer-coarse:h-10">{ROLE[member.role]}</button>}>
-      <MenuCheck checked={member.role === "manager"} onCheckedChange={() => setRole("manager")}>관리자</MenuCheck>
-      <MenuCheck checked={member.role === "member"} onCheckedChange={() => setRole("member")}>멤버</MenuCheck>
-      <MenuLine />
-      <MenuItem danger onSelect={() => setRemoving(true)}>내보내기</MenuItem>
-    </Popup>
-    <Confirm
-      open={removing}
-      onClose={() => setRemoving(false)}
-      title={`${member.name} 님을 내보낼까요?`}
-      body="하위 일정에서도 함께 나가고, 맡고 있던 카드의 담당자에서 빠져요. 만든 카드와 댓글은 남습니다."
-      action="내보내기"
-      onConfirm={() => act({ type: "member.remove", scheduleId: board.id, userId: member.id })}
-    />
-    </>
-  );
-}
-
 /** 지운 지 30일이 안 된 카드. 없으면 자리를 차지하지 않는다. */
 function Trash({ board }: { board: Board }) {
   const act = useAct(board.id);
@@ -144,56 +102,5 @@ function Trash({ board }: { board: Board }) {
         ))}
       </ul>
     </details>
-  );
-}
-
-function Invite({ board }: { board: Board }) {
-  const act = useAct(board.id);
-  const { data: invite, mutate } = useRemote<InviteInfo>(`/api/boards/${board.id}/invite`);
-
-  async function copy() {
-    let current = invite;
-    if (!current) {
-      const result = await act<NonNullable<InviteInfo>>({ type: "invite.create", scheduleId: board.id });
-      if (!result.ok) return;
-      current = result.data;
-      mutate(current, { revalidate: false });
-    }
-    const url = `${window.location.origin}/invite/${current.token}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      toast("초대 링크를 복사했어요. 7일 동안 쓸 수 있어요.");
-    } catch {
-      // Safari 는 비동기 작업 뒤의 복사를 막을 수 있다. 링크가 화면에 보이므로 직접 복사할 수 있다.
-      toast("아래 링크를 길게 눌러 복사해 주세요.");
-    }
-  }
-
-  return (
-    <div className="mt-2">
-      <div className="flex items-center gap-4">
-        <button onClick={copy} className="flex min-h-9 items-center gap-2 font-medium pointer-coarse:min-h-11"><LinkIcon /> 초대 링크 복사</button>
-        {invite && (
-          <button
-            className="text-soft hover:text-ink pointer-coarse:min-h-11"
-            onClick={async () => {
-              const result = await act({ type: "invite.revoke", scheduleId: board.id });
-              if (result.ok) mutate(null, { revalidate: false });
-            }}
-          >
-            링크 끄기
-          </button>
-        )}
-      </div>
-      {invite && (
-        <input
-          readOnly
-          aria-label="초대 링크"
-          value={`${window.location.origin}/invite/${invite.token}`}
-          onFocus={(e) => e.currentTarget.select()}
-          className="w-full bg-transparent text-xs text-soft"
-        />
-      )}
-    </div>
   );
 }

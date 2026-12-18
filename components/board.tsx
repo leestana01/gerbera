@@ -13,7 +13,7 @@ import { uid } from "@/lib/client/data";
 import { dayLabel, today } from "@/lib/client/date";
 import { STATUS_LABEL, STATUSES, type Board as BoardData, type Card, type Status } from "@/lib/types";
 import { RequestDelete, useDeleteCard } from "./card-actions";
-import { Comment, Parent, Plus, StatusGlyph } from "./icons";
+import { Calendar, Comment, Parent, Plus, StatusGlyph } from "./icons";
 import { useAct } from "./session";
 import { AddInput, Avatars, cx, StatusMenu } from "./ui";
 
@@ -158,15 +158,15 @@ export function Board({ board, only, selectedId, onOpen }: {
             if (next && next !== tab) setTab(next);
           }}
           className={cx(
-            "scroll-quiet flex min-h-0 flex-1 overflow-x-auto max-md:[scrollbar-width:none] md:gap-3 md:px-4",
+            "scroll-quiet flex min-h-0 flex-1 overflow-x-auto max-md:[scrollbar-width:none] md:gap-3 md:px-5 md:pt-1 md:pb-4",
             !drag && "max-md:snap-x max-md:snap-mandatory",
           )}
         >
           {STATUSES.map((s) => (
-            <Column key={s} status={s} ids={columns[s]} count={settled[s].length} filtered={only !== null}>
-              {s === "todo" && <QuickAdd onAdd={add} className="max-md:hidden" hotkey />}
+            <Column key={s} status={s} ids={columns[s]} count={settled[s].length} filtered={only !== null} dragging={drag !== null}>
+              {s === "todo" && <QuickAdd onAdd={add} className="mb-2 max-md:hidden" hotkey autoFocus={board.cards.length === 0} />}
               <SortableContext items={columns[s]} strategy={verticalListSortingStrategy}>
-                <ul aria-label={STATUS_LABEL[s]}>
+                <ul aria-label={STATUS_LABEL[s]} className="flex flex-col gap-2">
                   {columns[s].map((id) => {
                     const card = cards.get(id);
                     return card && <SortableRow key={id} {...rowProps(card)} />;
@@ -178,14 +178,14 @@ export function Board({ board, only, selectedId, onOpen }: {
         </div>
         <DragOverlay dropAnimation={{ duration: 160, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" }}>
           {drag && cards.get(drag.id) && (
-            <div className="-mx-2 cursor-grabbing rounded-lg px-2 bg-raised shadow-[0_10px_30px_rgb(0_0_0/0.16)]">
+            <div className="rotate-1 cursor-grabbing rounded-lg shadow-[0_12px_32px_rgb(0_0_0/0.18)]">
               <Row {...rowProps(cards.get(drag.id)!)} selected={false} />
             </div>
           )}
         </DragOverlay>
       </DndContext>
 
-      <div className="flex-none border-t border-line bg-paper px-4 pb-[env(safe-area-inset-bottom)] md:hidden">
+      <div className="flex-none border-t border-line bg-paper px-3 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:hidden">
         <QuickAdd onAdd={add} />
       </div>
 
@@ -194,8 +194,19 @@ export function Board({ board, only, selectedId, onOpen }: {
   );
 }
 
-function QuickAdd({ onAdd, className, hotkey }: { onAdd: (title: string) => void; className?: string; hotkey?: boolean }) {
+function QuickAdd({ onAdd, className, hotkey, autoFocus }: {
+  onAdd: (title: string) => void;
+  className?: string;
+  hotkey?: boolean;
+  autoFocus?: boolean;
+}) {
   const ref = useRef<HTMLLabelElement>(null);
+  // 빈 보드를 열었을 때만. 카드를 다 지운 순간에 초점을 빼앗지 않도록 처음 값만 본다.
+  const [startHere] = useState(autoFocus);
+  useEffect(() => {
+    // 손가락으로 쓰는 기기에서는 자판이 화면을 가리므로 하지 않는다.
+    if (startHere && window.matchMedia("(hover: hover) and (min-width: 768px)").matches) ref.current?.querySelector("input")?.focus();
+  }, [startHere]);
   useEffect(() => {
     if (!hotkey) return;
     const onKey = (e: KeyboardEvent) => {
@@ -209,19 +220,20 @@ function QuickAdd({ onAdd, className, hotkey }: { onAdd: (title: string) => void
     return () => window.removeEventListener("keydown", onKey);
   }, [hotkey]);
   return (
-    <label ref={ref} className={cx("group flex h-10 items-center gap-2 border-line focus-within:border-ink max-md:h-13 md:border-b", className)}>
-      <Plus className="mx-1 flex-none text-faint group-focus-within:text-ink" />
+    <label ref={ref} className={cx("group flex h-10 flex-none cursor-text items-center gap-1.5 rounded-lg border border-line bg-raised px-2 focus-within:border-ink max-md:h-11", className)}>
+      <Plus className="flex-none text-faint group-focus-within:text-ink" />
       <AddInput aria-label="새 카드" placeholder="할 일을 적고 Enter" enterKeyHint="send" onAdd={onAdd} />
       {hotkey && <kbd className="pr-1 font-sans text-xs text-faint group-focus-within:hidden touch:hidden">N</kbd>}
     </label>
   );
 }
 
-function Column({ status, ids, count, filtered, children }: {
+function Column({ status, ids, count, filtered, dragging, children }: {
   status: Status;
   ids: string[];
   count: number;
   filtered: boolean;
+  dragging: boolean;
   children: ReactNode;
 }) {
   const { setNodeRef } = useDroppable({ id: status });
@@ -229,22 +241,31 @@ function Column({ status, ids, count, filtered, children }: {
     <section
       ref={setNodeRef}
       aria-label={STATUS_LABEL[status]}
-      className="scroll-quiet flex min-w-0 flex-col overflow-y-auto max-md:w-full max-md:flex-none max-md:snap-start max-md:snap-always max-md:px-4 max-md:pt-1 md:min-w-60 md:flex-1 md:px-2"
+      className="flex min-h-0 min-w-0 flex-col bg-lane max-md:w-full max-md:flex-none max-md:snap-start max-md:snap-always md:min-w-58 md:flex-1 md:rounded-xl"
     >
-      <h2 className="sticky top-0 z-1 flex h-9 flex-none items-center gap-2 bg-paper max-md:hidden">
-        <span className="font-medium">{STATUS_LABEL[status]}</span>
+      <h2 className="flex h-10 flex-none items-center gap-2 px-3.5 max-md:hidden">
+        <span className="font-semibold">{STATUS_LABEL[status]}</span>
         <span className="text-xs text-faint tabular-nums">{count || ""}</span>
       </h2>
-      {children}
-      {ids.length === 0 && (
-        <p className="py-3 text-faint max-md:py-10 max-md:text-center md:hidden">
-          {filtered ? "내가 맡은 카드가 없어요." : status === "todo" ? "아래에 할 일을 적어 보세요." : "카드가 없어요."}
-        </p>
-      )}
-      <div className="min-h-16 flex-1" />
+      <div className="scroll-quiet flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-2 max-md:px-3 max-md:pt-3">
+        {children}
+        {ids.length === 0 && (
+          <p className={cx("rounded-lg border border-dashed px-3 py-5 text-center text-xs text-soft", dragging ? "border-faint" : "border-line")}>
+            {dragging ? "여기에 놓기" : filtered ? "내가 맡은 카드가 없어요" : EMPTY[status]}
+          </p>
+        )}
+        <div className="min-h-10 flex-1" />
+      </div>
     </section>
   );
 }
+
+const EMPTY: Record<Status, string> = {
+  todo: "할 일을 적으면 여기에 쌓여요",
+  doing: "시작한 일을 여기로 옮겨 주세요",
+  done: "끝낸 일이 모여요",
+  delete_requested: "지우고 싶은 카드는 관리자가 확인해요",
+};
 
 type RowProps = {
   card: Card;
@@ -263,7 +284,7 @@ function SortableRow(props: RowProps) {
     <li
       ref={setNodeRef}
       style={{ transform: CSS.Translate.toString(transform), transition }}
-      className={cx("border-b border-line select-none [-webkit-touch-callout:none]", isDragging && "opacity-30")}
+      className={cx("select-none [-webkit-touch-callout:none]", isDragging && "opacity-35")}
     >
       <Row {...props} handle={{ ...attributes, ...listeners }} />
     </li>
@@ -277,50 +298,56 @@ function Row({ card, board, source, selected, onOpen, onMove, onRestore, onDelet
   const finished = card.status === "done";
   const overdue = card.dueDate !== null && !finished && card.dueDate < today();
   const requester = board.members.find((m) => m.id === card.deleteBy);
-  const hasMeta = card.dueDate || items.length > 0 || card.comments > 0 || source;
+  const hasMeta = card.dueDate || items.length > 0 || card.comments > 0;
 
   return (
-    <div className={cx("relative -mx-2 flex items-start rounded-md px-1", selected ? "bg-hover" : "hover:bg-hover")}>
+    <div className={cx("card relative flex items-start pl-1.5", selected && "card-on")}>
       <StatusMenu status={card.status} onSelect={onMove}>
-        <button className="icon-btn z-1 mt-1.5" aria-label={`상태: ${STATUS_LABEL[card.status]}. 바꾸기`}>
+        <button className="icon-btn z-1 mt-1.5 pointer-coarse:mt-1" aria-label={`상태: ${STATUS_LABEL[card.status]}. 바꾸기`}>
           <StatusGlyph status={card.status} />
         </button>
       </StatusMenu>
-      <div className="min-w-0 flex-1 py-2.5 pr-1.5 pl-1">
+      <div className="min-w-0 flex-1 py-2.5 pr-3 pl-1">
+        {/* 다른 정보가 없으면 담당자를 제목 옆에 두어 한 줄로 끝낸다. */}
         <div className="flex items-start gap-2">
           <button
             {...handle}
             onClick={() => onOpen(card.id)}
             className={cx(
               // 줄 전체를 누르거나 끌 수 있게 한다.
-              "line-clamp-3 min-w-0 flex-1 text-left after:absolute after:inset-0 after:rounded-md focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-ink",
-              finished && "text-soft",
+              "line-clamp-3 min-w-0 flex-1 text-left font-medium after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-ink",
+              finished && "font-normal text-soft",
             )}
           >
             {card.title}
           </button>
-          <Avatars users={people} />
+          {!hasMeta && <Avatars users={people} />}
         </div>
-        {hasMeta && (
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-soft">
-            {items.length > 0 && <Progress done={done} total={items.length} />}
-            {card.dueDate && <span className={cx(overdue && "text-gerbera")}>{dayLabel(card.dueDate)}</span>}
-            {card.comments > 0 && (
-              <span className="flex items-center gap-1 tabular-nums" role="img" aria-label={`댓글 ${card.comments}개`}><Comment width={12} height={12} />{card.comments}</span>
-            )}
-            {source && (
-              <span className="flex min-w-0 items-center gap-1" title={`‘${source.title}’의 체크리스트 아이템`}>
-                <Parent width={12} height={12} className="flex-none text-faint" />
-                <span className="truncate">{source.title}</span>
-              </span>
-            )}
-          </div>
+        {source && (
+          <p className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-soft" title={`‘${source.title}’의 체크리스트 아이템`}>
+            <Parent width={12} height={12} className="flex-none text-faint" />
+            <span className="truncate">{source.title}</span>
+          </p>
         )}
         {card.status === "delete_requested" && (requester || card.deleteReason) && (
           <p className="mt-1 text-xs text-soft">{[requester && `${requester.name} 님이 요청`, card.deleteReason].filter(Boolean).join(" · ")}</p>
         )}
+        {hasMeta && (
+          <div className="mt-2 flex min-h-5 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-soft">
+            {items.length > 0 && <Progress done={done} total={items.length} />}
+            {card.dueDate && (
+              <span className={cx("flex flex-none items-center gap-1", overdue && "font-medium text-gerbera")}>
+                <Calendar width={12} height={12} />{dayLabel(card.dueDate)}
+              </span>
+            )}
+            {card.comments > 0 && (
+              <span className="flex items-center gap-1 tabular-nums" role="img" aria-label={`댓글 ${card.comments}개`}><Comment width={12} height={12} />{card.comments}</span>
+            )}
+            <span className="ml-auto"><Avatars users={people} /></span>
+          </div>
+        )}
         {card.status === "delete_requested" && (
-          <div className="relative z-1 mt-1.5 -ml-1.5 flex w-fit gap-1 text-xs">
+          <div className="relative z-1 mt-1.5 -mb-1 -ml-1.5 flex w-fit gap-1 text-xs">
             {onDelete && <button onClick={onDelete} className="h-6 rounded px-1.5 font-medium text-gerbera hover:bg-hover pointer-coarse:h-9">삭제</button>}
             <button onClick={onRestore} className="h-6 rounded px-1.5 text-soft hover:bg-hover hover:text-ink pointer-coarse:h-9">되돌리기</button>
           </div>

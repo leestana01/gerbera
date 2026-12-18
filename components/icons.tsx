@@ -36,6 +36,7 @@ export const Eye = (p: P) => <Svg {...p}><path d="M1.5 8S3.8 3.8 8 3.8 14.5 8 14
 export const EyeOff = (p: P) => <Svg {...p}><path d="M6.4 4c.5-.1 1-.2 1.6-.2 4.2 0 6.5 4.2 6.5 4.2s-.7 1.3-2 2.5M9.9 12c-.6.1-1.2.2-1.9.2C3.8 12.2 1.5 8 1.5 8s.9-1.7 2.6-2.9M2.5 2.5l11 11" /></Svg>;
 export const Bell = (p: P) => <Svg {...p}><path d="M3 11.5c1-1 1.2-2 1.2-4.2a3.8 3.8 0 0 1 7.6 0c0 2.2.2 3.2 1.2 4.2zM6.6 13.5a1.5 1.5 0 0 0 2.8 0" /></Svg>;
 export const Comment = (p: P) => <Svg {...p}><path d="M2.5 4.5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.2v-2.2h-.5a1 1 0 0 1-1-1z" /></Svg>;
+export const Mail = (p: P) => <Svg {...p}><rect x="2" y="3.5" width="12" height="9" rx="1.2" /><path d="m2.5 4.5 5.5 4 5.5-4" /></Svg>;
 export const Parent = (p: P) => <Svg {...p}><path d="M3.5 3v4.5a2 2 0 0 0 2 2h7M9.5 6.5l3 3-3 3" /></Svg>;
 
 /** 상태는 색이 아니라 모양으로 구분한다: 빈 원 → 반 찬 원 → 채운 체크 / 점선. */

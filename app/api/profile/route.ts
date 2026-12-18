@@ -1,19 +1,12 @@
 import { z } from "zod";
-import { rateLimit, updateProfile } from "@/lib/server/auth";
+import { rename } from "@/lib/server/auth";
 import { getDb } from "@/lib/server/db";
+import { name } from "@/lib/server/fields";
 import { readJson, route } from "@/lib/server/http";
-import { requireUser, sessionToken } from "@/lib/server/session";
-
-const schema = z.object({
-  name: z.string().trim().min(1).max(30),
-  currentPassword: z.string().max(200).optional(),
-  newPassword: z.string().min(8).max(200).optional(),
-});
+import { requireUser } from "@/lib/server/session";
 
 export const POST = route(async (request) => {
   const user = await requireUser();
-  const input = await readJson(request, schema);
-  if (input.newPassword) rateLimit(`password:${user.id}`, 8, 10 * 60 * 1000);
-  await updateProfile(getDb(), user, input, (await sessionToken())!);
+  await rename(await getDb(), user.id, (await readJson(request, z.object({ name }))).name);
   return Response.json({ ok: true });
 });

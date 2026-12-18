@@ -9,8 +9,8 @@ export const GET = route(async (request) => {
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       const send = (text: string) => controller.enqueue(encoder.encode(text));
-      const onChange = ({ scheduleId, audience, origin }: ChangeEvent) => {
-        if (audience.includes(user.id)) send(`data: ${JSON.stringify({ scheduleId, origin })}\n\n`);
+      const onChange = ({ audience, origin }: ChangeEvent) => {
+        if (audience.includes(user.id)) send(`data: ${JSON.stringify({ origin })}\n\n`);
       };
       const heartbeat = setInterval(() => send(": ping\n\n"), 25_000);
       stop = () => {

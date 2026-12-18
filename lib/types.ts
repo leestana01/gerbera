@@ -10,7 +10,7 @@ export const STATUS_LABEL: Record<Status, string> = {
 
 export type Role = "manager" | "member";
 
-export type User = { id: string; username: string; name: string };
+export type User = { id: string; email: string; name: string };
 
 export type ScheduleNode = {
   id: string;
@@ -21,7 +21,7 @@ export type ScheduleNode = {
   mine: number;
 };
 
-export type Bootstrap = { user: User; schedules: ScheduleNode[] };
+export type Bootstrap = { user: User; schedules: ScheduleNode[]; unread: number };
 
 export type Member = User & {
   role: Role;
@@ -39,6 +39,10 @@ export type Card = {
   status: Status;
   prevStatus: Status | null;
   dueDate: string | null;
+  /** 삭제를 요청한 사람과 이유. 삭제 요청 상태일 때만 의미가 있다. */
+  deleteBy: string | null;
+  deleteReason: string | null;
+  comments: number;
   assignees: string[];
   createdBy: string | null;
   createdAt: number;
@@ -69,3 +73,30 @@ export type MyCard = {
 export type InviteInfo = { token: string; expiresAt: number } | null;
 
 export type SearchHit = Pick<MyCard, "id" | "title" | "status" | "scheduleId" | "scheduleName">;
+
+/** 카드에서 일어난 일. comment 만 사람이 쓴 글이고 나머지는 자동 기록이다. */
+export type Activity = {
+  id: string;
+  kind: "comment" | "created" | "status" | "assigned" | "delete_requested" | "restored";
+  text: string | null;
+  userId: string | null;
+  userName: string | null;
+  createdAt: number;
+};
+
+export type Notice = {
+  id: number;
+  kind: "assigned" | "comment" | "delete_requested" | "restored" | "deleted";
+  text: string | null;
+  actorName: string | null;
+  cardId: string;
+  cardTitle: string;
+  scheduleId: string;
+  scheduleName: string;
+  /** 카드가 지워졌으면 열 수 없다. */
+  gone: boolean;
+  createdAt: number;
+  unread: boolean;
+};
+
+export type TrashedCard = { id: string; title: string; deletedAt: number };

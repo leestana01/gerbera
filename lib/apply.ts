@@ -52,7 +52,9 @@ const mapCard = (board: Board, id: string, fn: (card: Card) => Card): Board => (
   cards: board.cards.map((c) => (c.id === id ? fn(c) : c)),
 });
 
-function place(board: Board, id: string, status: Status, where: { beforeId: string | null } | "top"): Board {
+function place(
+  board: Board, id: string, status: Status, where: { beforeId: string | null } | "top", me: string, reason: string | null = null,
+): Board {
   const card = board.cards.find((c) => c.id === id);
   if (!card) return board;
   const rest = board.cards.filter((c) => c.id !== id);
@@ -60,6 +62,9 @@ function place(board: Board, id: string, status: Status, where: { beforeId: stri
     ...card,
     status,
     prevStatus: card.status === status ? card.prevStatus : card.status,
+    ...(status !== "delete_requested"
+      ? { deleteBy: null, deleteReason: null }
+      : card.status !== status && { deleteBy: me, deleteReason: reason }),
   };
   let at = rest.length;
   if (where === "top") at = 0;
@@ -81,6 +86,9 @@ const blankCard = (id: string, title: string, me: string): Card => ({
   status: "todo",
   prevStatus: null,
   dueDate: null,
+  deleteBy: null,
+  deleteReason: null,
+  comments: 0,
   assignees: [me],
   createdBy: me,
   createdAt: Date.now(),
@@ -117,16 +125,21 @@ export function applyOp(board: Board, op: Op, me: string): Board {
     case "card.assign":
       return mapCard(board, op.id, (c) => ({ ...c, assignees: op.userIds }));
     case "card.move":
-      return place(board, op.id, op.status, { beforeId: op.beforeId });
+      return place(board, op.id, op.status, { beforeId: op.beforeId }, me);
+    case "card.requestDelete":
+      return place(board, op.id, "delete_requested", "top", me, op.reason || null);
     case "card.restore": {
       const card = board.cards.find((c) => c.id === op.id);
-      return card ? place(board, op.id, restoreStatus(card.prevStatus), "top") : board;
+      return card ? place(board, op.id, restoreStatus(card.prevStatus), "top", me) : board;
     }
     case "card.delete":
       return mapItems(
         { ...board, cards: board.cards.filter((c) => c.id !== op.id) },
         (it) => (it.cardId === op.id ? { ...it, cardId: null } : it),
       );
+
+    case "comment.create":
+      return mapCard(board, op.cardId, (c) => ({ ...c, comments: c.comments + 1 }));
 
     case "checklist.create":
       return mapCard(board, op.cardId, (c) => ({
@@ -181,7 +194,7 @@ export function applyOp(board: Board, op: Op, me: string): Board {
       if (after.status === card.status) {
         return mapCard(next, card.id, (c) => ({ ...c, prevStatus: after.prevStatus }));
       }
-      return place(next, card.id, after.status, "top");
+      return place(next, card.id, after.status, "top", me);
     }
     case "item.delete":
       return mapItems(board, (it) => (it.id === op.id ? null : it));

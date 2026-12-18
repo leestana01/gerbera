@@ -1,11 +1,10 @@
 import { randomBytes } from "node:crypto";
-import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { itemDoneAfterMove, restoreStatus, statusAfterToggle } from "../apply.ts";
 import type { Op } from "../ops.ts";
 import type {
-  Board, Bootstrap, Card, InviteInfo, Member, MyCard, Role, ScheduleNode, SearchHit, Status, User,
+  Activity, Board, Bootstrap, Card, InviteInfo, Member, MyCard, Notice, Role, ScheduleNode, SearchHit, Status, TrashedCard, User,
 } from "../types.ts";
-import { tx } from "./db.ts";
+import type { Database, Db } from "./db.ts";
 
 export class AppError extends Error {
   status: number;
@@ -16,36 +15,40 @@ export class AppError extends Error {
 }
 const notFound = () => new AppError(404, "찾을 수 없어요. 이미 삭제되었거나 권한이 없을 수 있어요.");
 const forbidden = () => new AppError(403, "일정 관리자만 할 수 있어요.");
+const inheritedOnly = () => new AppError(400, "상위 일정에서 물려받은 권한은 상위 일정에서 바꿀 수 있어요.");
 
 const INVITE_TTL = 7 * 24 * 60 * 60 * 1000;
 const MAX_DEPTH = 8;
 
-const all = <T>(db: DatabaseSync, sql: string, ...args: SQLInputValue[]) =>
-  db.prepare(sql).all(...args) as T[];
-const get = <T>(db: DatabaseSync, sql: string, ...args: SQLInputValue[]) =>
-  db.prepare(sql).get(...args) as T | undefined;
-const run = (db: DatabaseSync, sql: string, ...args: SQLInputValue[]) => db.prepare(sql).run(...args);
+const newId = () => randomBytes(10).toString("hex");
+const marks = (list: unknown[]) => list.map(() => "?").join(", ");
 
 /* ── 권한 ─────────────────────────────────────────────────────────────
  * 일정은 폴더처럼 중첩되고, 권한은 위에서 아래로 상속된다.
  * 어떤 일정에서의 역할 = 자신과 모든 상위 일정에서 받은 역할 중 가장 높은 것. */
 
 const ANCESTORS = `
-  WITH RECURSIVE up(id, parent_id, depth) AS (
-    SELECT id, parent_id, 0 FROM schedules WHERE id = ?
+  WITH RECURSIVE up AS (
+    SELECT id, parent_id, 0 AS depth FROM schedules WHERE id = ?
     UNION ALL
     SELECT s.id, s.parent_id, up.depth + 1 FROM schedules s JOIN up ON s.id = up.parent_id
   )`;
 const DESCENDANTS = `
-  WITH RECURSIVE down(id, depth) AS (
-    SELECT id, 0 FROM schedules WHERE id = ?
+  WITH RECURSIVE down AS (
+    SELECT id, 0 AS depth FROM schedules WHERE id = ?
     UNION ALL
     SELECT s.id, down.depth + 1 FROM schedules s JOIN down ON s.parent_id = down.id
   )`;
+/** 사용자가 볼 수 있는 모든 일정 */
+const VISIBLE = `
+  WITH RECURSIVE mine AS (
+    SELECT schedule_id AS id, role FROM members WHERE user_id = ?
+    UNION
+    SELECT s.id, mine.role FROM schedules s JOIN mine ON s.parent_id = mine.id
+  )`;
 
-export function roleOf(db: DatabaseSync, userId: string, scheduleId: string): Role | null {
-  const row = get<{ role: Role }>(
-    db,
+export async function roleOf(db: Db, userId: string, scheduleId: string): Promise<Role | null> {
+  const row = await db.get<{ role: Role }>(
     `${ANCESTORS} SELECT m.role FROM members m JOIN up ON m.schedule_id = up.id
      WHERE m.user_id = ? ORDER BY m.role = 'manager' DESC LIMIT 1`,
     scheduleId, userId,
@@ -53,22 +56,21 @@ export function roleOf(db: DatabaseSync, userId: string, scheduleId: string): Ro
   return row?.role ?? null;
 }
 
-function requireMember(db: DatabaseSync, userId: string, scheduleId: string): Role {
-  const role = roleOf(db, userId, scheduleId);
+async function requireMember(db: Db, userId: string, scheduleId: string): Promise<Role> {
+  const role = await roleOf(db, userId, scheduleId);
   if (!role) throw notFound();
   return role;
 }
 
-function requireManager(db: DatabaseSync, userId: string, scheduleId: string) {
-  if (requireMember(db, userId, scheduleId) !== "manager") throw forbidden();
+export async function requireManager(db: Db, userId: string, scheduleId: string) {
+  if ((await requireMember(db, userId, scheduleId)) !== "manager") throw forbidden();
 }
 
-function membersOf(db: DatabaseSync, scheduleId: string): Member[] {
-  const rows = all<User & { role: Role; depth: number }>(
-    db,
-    `${ANCESTORS} SELECT u.id, u.username, u.name, m.role, up.depth
+async function membersOf(db: Db, scheduleId: string): Promise<Member[]> {
+  const rows = await db.all<User & { role: Role; depth: number }>(
+    `${ANCESTORS} SELECT u.id, u.email, u.name, m.role, up.depth
      FROM up JOIN members m ON m.schedule_id = up.id JOIN users u ON u.id = m.user_id
-     ORDER BY up.depth, u.name`,
+     ORDER BY up.depth`,
     scheduleId,
   );
   const members = new Map<string, Member>();
@@ -84,201 +86,355 @@ function membersOf(db: DatabaseSync, scheduleId: string): Member[] {
   );
 }
 
-function requireSomeManager(db: DatabaseSync, scheduleId: string) {
-  if (!membersOf(db, scheduleId).some((m) => m.role === "manager")) {
-    throw new AppError(409, "일정에는 관리자가 한 명 이상 있어야 해요.");
+async function requireSomeManager(db: Db, scheduleId: string) {
+  if (!(await membersOf(db, scheduleId)).some((m) => m.role === "manager")) {
+    throw new AppError(409, "일정에는 관리자가 한 명 이상 있어야 해요. 다른 사람을 먼저 관리자로 지정해 주세요.");
   }
 }
 
 /** 권한 구조가 바뀐 뒤, 더 이상 접근할 수 없는 사람을 담당자에서 뺀다. */
-function pruneAssignees(db: DatabaseSync, scheduleId: string) {
-  for (const { id } of all<{ id: string }>(db, `${DESCENDANTS} SELECT id FROM down`, scheduleId)) {
-    const ids = JSON.stringify(membersOf(db, id).map((m) => m.id));
-    run(
-      db,
-      `DELETE FROM card_assignees WHERE card_id IN (SELECT id FROM cards WHERE schedule_id = ?)
-       AND user_id NOT IN (SELECT value FROM json_each(?))`,
-      id, ids,
+async function pruneAssignees(db: Db, scheduleId: string) {
+  for (const { id } of await db.all<{ id: string }>(`${DESCENDANTS} SELECT id FROM down`, scheduleId)) {
+    const allowed = (await membersOf(db, id)).map((m) => m.id);
+    await db.run(
+      `DELETE a FROM card_assignees a JOIN cards c ON c.id = a.card_id
+       WHERE c.schedule_id = ? ${allowed.length ? `AND a.user_id NOT IN (${marks(allowed)})` : ""}`,
+      id, ...allowed,
     );
+  }
+}
+
+/* ── 잠금 ─────────────────────────────────────────────────────────────
+ * 같은 일정 트리에 대한 쓰기는 최상위 일정 행을 잠가 한 번에 하나씩 처리한다.
+ * 그래야 카드 순서나 '관리자 한 명 이상' 같은 규칙이 동시 요청에도 깨지지 않는다. */
+
+async function lockTrees(db: Db, scheduleIds: string[]) {
+  const locked = new Set<string>();
+  for (;;) {
+    const roots = new Set<string>();
+    for (const id of scheduleIds) {
+      const root = await db.get<{ id: string }>(`${ANCESTORS} SELECT id FROM up WHERE parent_id IS NULL`, id);
+      if (root) roots.add(root.id);
+    }
+    const missing = [...roots].filter((id) => !locked.has(id)).sort();
+    if (missing.length === 0) return;
+    // 기다리는 동안 트리가 다른 곳으로 옮겨졌을 수 있으므로 잠근 뒤 다시 확인한다.
+    await db.all(`SELECT id FROM schedules WHERE id IN (${marks(missing)}) ORDER BY id FOR UPDATE`, ...missing);
+    missing.forEach((id) => locked.add(id));
+  }
+}
+
+async function schedulesOf(db: Db, op: Op): Promise<string[]> {
+  const via = async (sql: string, id: string) => (await db.all<{ id: string }>(sql, id)).map((r) => r.id);
+  const CARD = "SELECT schedule_id AS id FROM cards WHERE id = ?";
+  const LIST = "SELECT c.schedule_id AS id FROM checklists l JOIN cards c ON c.id = l.card_id WHERE l.id = ?";
+  switch (op.type) {
+    case "schedule.create":
+      return op.parentId ? [op.parentId] : [];
+    case "schedule.move":
+      return op.parentId ? [op.id, op.parentId] : [op.id];
+    case "schedule.rename":
+    case "schedule.delete":
+      return [op.id];
+    case "comment.create":
+    case "checklist.create":
+      return via(CARD, op.cardId);
+    case "comment.delete":
+      return via("SELECT c.schedule_id AS id FROM activities a JOIN cards c ON c.id = a.card_id WHERE a.id = ?", op.id);
+    case "item.create":
+      return via(LIST, op.checklistId);
+    default:
+      if ("scheduleId" in op) return [op.scheduleId];
+      if (op.type.startsWith("card.")) return via(CARD, op.id);
+      if (op.type.startsWith("checklist.")) return via(LIST, op.id);
+      return via(
+        `SELECT c.schedule_id AS id FROM items i JOIN checklists l ON l.id = i.checklist_id
+         JOIN cards c ON c.id = l.card_id WHERE i.id = ?`,
+        op.id,
+      );
   }
 }
 
 /* ── 조회 ───────────────────────────────────────────────────────────── */
 
-export function bootstrap(db: DatabaseSync, user: User): Bootstrap {
-  const schedules = all<ScheduleNode>(
-    db,
-    `WITH RECURSIVE mine(id, role) AS (
-       SELECT schedule_id, role FROM members WHERE user_id = ?1
-       UNION
-       SELECT s.id, mine.role FROM schedules s JOIN mine ON s.parent_id = mine.id
-     )
+export async function bootstrap(db: Db, user: User): Promise<Bootstrap> {
+  const schedules = await db.all<ScheduleNode>(
+    `${VISIBLE}
      SELECT s.id, s.parent_id AS parentId, s.name,
-       CASE WHEN MAX(mine.role = 'manager') THEN 'manager' ELSE 'member' END AS role,
+       IF(MAX(mine.role = 'manager'), 'manager', 'member') AS role,
        (SELECT COUNT(*) FROM cards c JOIN card_assignees a ON a.card_id = c.id
-        WHERE c.schedule_id = s.id AND a.user_id = ?1 AND c.status IN ('todo', 'doing')) AS mine
+        WHERE c.schedule_id = s.id AND c.deleted_at IS NULL AND a.user_id = ? AND c.status IN ('todo', 'doing')) AS mine
      FROM mine JOIN schedules s ON s.id = mine.id
      GROUP BY s.id ORDER BY s.created_at, s.id`,
-    user.id,
+    user.id, user.id,
+  );
+  const unread = await db.get<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL", user.id,
   );
   // 상위 일정에 권한이 없으면 최상위처럼 보여 준다.
   const visible = new Set(schedules.map((s) => s.id));
   return {
-    user: { id: user.id, username: user.username, name: user.name },
-    schedules: schedules.map((s) => ({
-      ...s,
-      parentId: s.parentId && visible.has(s.parentId) ? s.parentId : null,
-    })),
+    user: { id: user.id, email: user.email, name: user.name },
+    schedules: schedules.map((s) => ({ ...s, parentId: s.parentId && visible.has(s.parentId) ? s.parentId : null })),
+    unread: unread!.n,
   };
 }
 
-export function getBoard(db: DatabaseSync, userId: string, scheduleId: string): Board {
-  const role = requireMember(db, userId, scheduleId);
-  const schedule = get<{ id: string; name: string; parentId: string | null }>(
-    db, "SELECT id, name, parent_id AS parentId FROM schedules WHERE id = ?", scheduleId,
-  )!;
-  const cards = all<Omit<Card, "assignees" | "checklists">>(
-    db,
-    `SELECT id, title, description, status, prev_status AS prevStatus, due_date AS dueDate,
-       created_by AS createdBy, created_at AS createdAt
-     FROM cards WHERE schedule_id = ? ORDER BY position, created_at DESC`,
-    scheduleId,
-  ).map((c): Card => ({ ...c, assignees: [], checklists: [] }));
-  const byId = new Map(cards.map((c) => [c.id, c]));
+export async function getBoard(db: Db, userId: string, scheduleId: string): Promise<Board> {
+  const role = await requireMember(db, userId, scheduleId);
+  const [schedule, members, rows, assignees, lists, items] = await Promise.all([
+    db.get<{ id: string; name: string; parentId: string | null }>(
+      "SELECT id, name, parent_id AS parentId FROM schedules WHERE id = ?", scheduleId,
+    ),
+    membersOf(db, scheduleId),
+    db.all<Omit<Card, "assignees" | "checklists">>(
+      `SELECT id, title, description, status, prev_status AS prevStatus, due_date AS dueDate, delete_by AS deleteBy,
+         delete_reason AS deleteReason, created_by AS createdBy, created_at AS createdAt,
+         (SELECT COUNT(*) FROM activities a WHERE a.card_id = cards.id AND a.kind = 'comment') AS comments
+       FROM cards WHERE schedule_id = ? AND deleted_at IS NULL ORDER BY position, created_at DESC`,
+      scheduleId,
+    ),
+    db.all<{ cardId: string; userId: string }>(
+      `SELECT a.card_id AS cardId, a.user_id AS userId FROM card_assignees a
+       JOIN cards c ON c.id = a.card_id WHERE c.schedule_id = ? ORDER BY a.position`,
+      scheduleId,
+    ),
+    db.all<{ id: string; cardId: string; title: string }>(
+      `SELECT l.id, l.card_id AS cardId, l.title FROM checklists l JOIN cards c ON c.id = l.card_id
+       WHERE c.schedule_id = ? AND l.deleted_at IS NULL ORDER BY l.position`,
+      scheduleId,
+    ),
+    db.all<{ id: string; listId: string; title: string; done: number; cardId: string | null }>(
+      `SELECT i.id, i.checklist_id AS listId, i.title, i.done, i.card_id AS cardId FROM items i
+       JOIN checklists l ON l.id = i.checklist_id JOIN cards c ON c.id = l.card_id
+       WHERE c.schedule_id = ? AND i.deleted_at IS NULL ORDER BY i.position`,
+      scheduleId,
+    ),
+  ]);
+  if (!schedule) throw notFound();
 
-  for (const a of all<{ cardId: string; userId: string }>(
-    db,
-    `SELECT a.card_id AS cardId, a.user_id AS userId FROM card_assignees a
-     JOIN cards c ON c.id = a.card_id WHERE c.schedule_id = ? ORDER BY a.rowid`,
-    scheduleId,
-  )) byId.get(a.cardId)!.assignees.push(a.userId);
-
-  const lists = new Map<string, Card["checklists"][number]>();
-  for (const l of all<{ id: string; cardId: string; title: string }>(
-    db,
-    `SELECT l.id, l.card_id AS cardId, l.title FROM checklists l
-     JOIN cards c ON c.id = l.card_id WHERE c.schedule_id = ? ORDER BY l.position`,
-    scheduleId,
-  )) {
+  // 조회 사이에 바뀐 행이 있을 수 있으므로, 짝이 없는 것은 건너뛴다.
+  const cards = rows.map((c): Card => ({ ...c, assignees: [], checklists: [] }));
+  const byCard = new Map(cards.map((c) => [c.id, c]));
+  for (const a of assignees) byCard.get(a.cardId)?.assignees.push(a.userId);
+  const byList = new Map<string, Card["checklists"][number]>();
+  for (const l of lists) {
     const list = { id: l.id, title: l.title, items: [] };
-    lists.set(l.id, list);
-    byId.get(l.cardId)!.checklists.push(list);
+    byList.set(l.id, list);
+    byCard.get(l.cardId)?.checklists.push(list);
   }
-  for (const i of all<{ id: string; listId: string; title: string; done: number; cardId: string | null }>(
-    db,
-    `SELECT i.id, i.checklist_id AS listId, i.title, i.done, i.card_id AS cardId FROM items i
-     JOIN checklists l ON l.id = i.checklist_id JOIN cards c ON c.id = l.card_id
-     WHERE c.schedule_id = ? ORDER BY i.position`,
-    scheduleId,
-  )) lists.get(i.listId)!.items.push({ id: i.id, title: i.title, done: i.done === 1, cardId: i.cardId });
-
-  return { ...schedule, role, members: membersOf(db, scheduleId), cards };
+  for (const i of items) {
+    // 지워진 카드와의 연결은 되돌리기를 위해 DB 에만 남아 있다.
+    const cardId = i.cardId && byCard.has(i.cardId) ? i.cardId : null;
+    byList.get(i.listId)?.items.push({ id: i.id, title: i.title, done: i.done === 1, cardId });
+  }
+  return { ...schedule, role, members, cards };
 }
 
-export function myCards(db: DatabaseSync, userId: string): MyCard[] {
-  return all<MyCard>(
-    db,
+export function myCards(db: Db, userId: string): Promise<MyCard[]> {
+  const count = (extra: string) =>
+    `(SELECT COUNT(*) FROM items i JOIN checklists l ON l.id = i.checklist_id
+      WHERE l.card_id = c.id AND l.deleted_at IS NULL AND i.deleted_at IS NULL ${extra})`;
+  return db.all<MyCard>(
     `SELECT c.id, c.title, c.status, c.due_date AS dueDate, s.id AS scheduleId, s.name AS scheduleName,
-       (SELECT COUNT(*) FROM items i JOIN checklists l ON l.id = i.checklist_id WHERE l.card_id = c.id) AS total,
-       (SELECT COUNT(*) FROM items i JOIN checklists l ON l.id = i.checklist_id WHERE l.card_id = c.id AND i.done) AS done
+       ${count("")} AS total, ${count("AND i.done = 1")} AS done
      FROM cards c JOIN card_assignees a ON a.card_id = c.id JOIN schedules s ON s.id = c.schedule_id
-     WHERE a.user_id = ? AND c.status IN ('todo', 'doing')
+     WHERE a.user_id = ? AND c.deleted_at IS NULL AND c.status IN ('todo', 'doing')
      ORDER BY c.due_date IS NULL, c.due_date, c.status = 'todo', c.created_at DESC`,
     userId,
   );
 }
 
-export function search(db: DatabaseSync, userId: string, query: string): SearchHit[] {
+export function search(db: Db, userId: string, query: string): Promise<SearchHit[]> {
   const like = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
-  return all<SearchHit>(
-    db,
-    `WITH RECURSIVE mine(id) AS (
-       SELECT schedule_id FROM members WHERE user_id = ?
-       UNION SELECT s.id FROM schedules s JOIN mine ON s.parent_id = mine.id
-     )
-     SELECT c.id, c.title, c.status, s.id AS scheduleId, s.name AS scheduleName
+  return db.all<SearchHit>(
+    `${VISIBLE}
+     SELECT DISTINCT c.id, c.title, c.status, s.id AS scheduleId, s.name AS scheduleName, c.created_at
      FROM cards c JOIN mine ON mine.id = c.schedule_id JOIN schedules s ON s.id = c.schedule_id
-     WHERE c.title LIKE ? ESCAPE '\\' OR c.description LIKE ? ESCAPE '\\'
+     WHERE c.deleted_at IS NULL AND (c.title LIKE ? OR c.description LIKE ?)
      ORDER BY c.status IN ('todo', 'doing') DESC, c.created_at DESC LIMIT 20`,
     userId, like, like,
   );
 }
 
-export function getInvite(db: DatabaseSync, userId: string, scheduleId: string): InviteInfo {
-  requireManager(db, userId, scheduleId);
-  return get<NonNullable<InviteInfo>>(
-    db, "SELECT token, expires_at AS expiresAt FROM invites WHERE schedule_id = ? AND expires_at > ?",
-    scheduleId, Date.now(),
-  ) ?? null;
+export async function getTimeline(db: Db, userId: string, cardId: string): Promise<Activity[]> {
+  await cardFor(db, userId, cardId);
+  return db.all<Activity>(
+    `SELECT a.id, a.kind, a.text, a.user_id AS userId, u.name AS userName, a.created_at AS createdAt
+     FROM activities a LEFT JOIN users u ON u.id = a.user_id WHERE a.card_id = ? ORDER BY a.seq`,
+    cardId,
+  );
 }
 
-export function peekInvite(db: DatabaseSync, token: string): { scheduleId: string; name: string } | null {
-  return get<{ scheduleId: string; name: string }>(
-    db,
+/** 아직 되돌릴 수 있는 삭제된 카드 */
+export async function getTrash(db: Db, userId: string, scheduleId: string): Promise<TrashedCard[]> {
+  await requireManager(db, userId, scheduleId);
+  return db.all<TrashedCard>(
+    `SELECT id, title, deleted_at AS deletedAt FROM cards
+     WHERE schedule_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 100`,
+    scheduleId,
+  );
+}
+
+export async function getNotices(db: Db, userId: string): Promise<Notice[]> {
+  const rows = await db.all<Omit<Notice, "gone" | "unread"> & { gone: number; unread: number }>(
+    `SELECT n.id, n.kind, n.text, u.name AS actorName, c.id AS cardId, c.title AS cardTitle,
+       s.id AS scheduleId, s.name AS scheduleName, c.deleted_at IS NOT NULL AS gone,
+       n.created_at AS createdAt, n.read_at IS NULL AS unread
+     FROM notifications n JOIN cards c ON c.id = n.card_id JOIN schedules s ON s.id = c.schedule_id
+     LEFT JOIN users u ON u.id = n.actor_id
+     WHERE n.user_id = ? ORDER BY n.id DESC LIMIT 50`,
+    userId,
+  );
+  return rows.map((r) => ({ ...r, gone: r.gone === 1, unread: r.unread === 1 }));
+}
+
+/** 화면에 실제로 보여 준 것까지만 읽음으로 바꾼다. */
+export const readNotices = (db: Db, userId: string, upTo: number) =>
+  db.run("UPDATE notifications SET read_at = ? WHERE user_id = ? AND id <= ? AND read_at IS NULL", Date.now(), userId, upTo);
+
+export async function getInvite(db: Db, userId: string, scheduleId: string): Promise<InviteInfo> {
+  await requireManager(db, userId, scheduleId);
+  return (
+    (await db.get<NonNullable<InviteInfo>>(
+      "SELECT token, expires_at AS expiresAt FROM invites WHERE schedule_id = ? AND expires_at > ?", scheduleId, Date.now(),
+    )) ?? null
+  );
+}
+
+export async function peekInvite(db: Db, token: string): Promise<{ scheduleId: string; name: string } | null> {
+  const row = await db.get<{ scheduleId: string; name: string }>(
     `SELECT s.id AS scheduleId, s.name FROM invites i JOIN schedules s ON s.id = i.schedule_id
      WHERE i.token = ? AND i.expires_at > ?`,
     token, Date.now(),
-  ) ?? null;
+  );
+  return row ?? null;
 }
 
-export function acceptInvite(db: DatabaseSync, userId: string, token: string): string {
-  const invite = peekInvite(db, token);
-  if (!invite) throw new AppError(404, "만료되었거나 잘못된 초대 링크예요.");
-  if (!roleOf(db, userId, invite.scheduleId)) {
-    run(db, "INSERT INTO members (schedule_id, user_id, role) VALUES (?, ?, 'member')", invite.scheduleId, userId);
-  }
+export async function acceptInvite(db: Database, userId: string, token: string): Promise<string> {
+  const invite = await peekInvite(db, token);
+  if (!invite) throw new AppError(404, "만료되었거나 잘못된 초대 링크예요. 일정 관리자에게 새 링크를 요청해 주세요.");
+  await db.tx(async (t) => {
+    await lockTrees(t, [invite.scheduleId]);
+    if (await roleOf(t, userId, invite.scheduleId)) return;
+    await t.run("INSERT INTO members (schedule_id, user_id, role) VALUES (?, ?, 'member')", invite.scheduleId, userId);
+  });
   return invite.scheduleId;
 }
 
 /** 이 일정이 바뀌었을 때 알려야 하는 사람들 (하위 일정만 볼 수 있는 사람 포함). */
-export function audienceOf(db: DatabaseSync, scheduleId: string): string[] {
-  return all<{ id: string }>(
-    db,
-    `${ANCESTORS}, down(id) AS (
+export async function audienceOf(db: Db, scheduleId: string): Promise<string[]> {
+  const rows = await db.all<{ id: string }>(
+    `${ANCESTORS}, down AS (
        SELECT id FROM schedules WHERE id = ?
        UNION ALL SELECT s.id FROM schedules s JOIN down ON s.parent_id = down.id
      )
      SELECT DISTINCT user_id AS id FROM members
-     WHERE schedule_id IN (SELECT id FROM up UNION SELECT id FROM down)`,
+     WHERE schedule_id IN (SELECT id FROM up) OR schedule_id IN (SELECT id FROM down)`,
     scheduleId, scheduleId,
-  ).map((r) => r.id);
+  );
+  return rows.map((r) => r.id);
+}
+
+/* ── 탈퇴 ───────────────────────────────────────────────────────────── */
+
+/**
+ * 나만 관리하는 일정에 다른 사람이 있으면 막고, 혼자 쓰던 일정은 함께 지운다.
+ * 카드와 댓글은 동료들의 기록이므로 작성자만 비운 채 남긴다. 변경을 알려야 할 동료를 돌려준다.
+ */
+export function deleteAccount(db: Database, userId: string): Promise<string[]> {
+  return db.tx(async (t) => {
+    const managed = (await t.all<{ id: string }>(
+      "SELECT schedule_id AS id FROM members WHERE user_id = ?", userId,
+    )).map((r) => r.id);
+    await lockTrees(t, managed);
+    const colleagues = new Set<string>();
+    const alone: string[] = [];
+    const blocked: string[] = [];
+    for (const id of managed) {
+      (await audienceOf(t, id)).forEach((other) => other !== userId && colleagues.add(other));
+      if ((await membersOf(t, id)).some((m) => m.id !== userId && m.role === "manager")) continue;
+      const others = (await audienceOf(t, id)).some((other) => other !== userId);
+      if (others) blocked.push((await t.get<{ name: string }>("SELECT name FROM schedules WHERE id = ?", id))!.name);
+      else alone.push(id);
+    }
+    if (blocked.length) {
+      throw new AppError(409, `다른 멤버가 있는 일정에 관리자가 없게 돼요. 먼저 관리자를 넘기거나 일정을 삭제해 주세요: ${blocked.join(", ")}`);
+    }
+    for (const id of alone) await t.run("DELETE FROM schedules WHERE id = ?", id);
+    await t.run("DELETE FROM users WHERE id = ?", userId);
+    return [...colleagues];
+  });
 }
 
 /* ── 변경 ───────────────────────────────────────────────────────────── */
 
-type CardRow = { id: string; scheduleId: string; title: string; status: Status; prevStatus: Status | null };
+type CardRow = {
+  id: string; scheduleId: string; title: string; status: Status; prevStatus: Status | null;
+  deleteBy: string | null; createdBy: string | null; deletedAt: number | null;
+};
 
-function cardFor(db: DatabaseSync, userId: string, cardId: string): CardRow {
-  const card = get<CardRow>(
-    db,
-    "SELECT id, schedule_id AS scheduleId, title, status, prev_status AS prevStatus FROM cards WHERE id = ?",
+async function cardFor(db: Db, userId: string, cardId: string, deleted = false): Promise<CardRow> {
+  const card = await db.get<CardRow>(
+    `SELECT id, schedule_id AS scheduleId, title, status, prev_status AS prevStatus, delete_by AS deleteBy,
+       created_by AS createdBy, deleted_at AS deletedAt FROM cards WHERE id = ?`,
     cardId,
   );
-  if (!card) throw notFound();
-  requireMember(db, userId, card.scheduleId);
+  if (!card || (card.deletedAt !== null && !deleted)) throw notFound();
+  await requireMember(db, userId, card.scheduleId);
   return card;
 }
 
-function checklistFor(db: DatabaseSync, userId: string, id: string) {
-  const row = get<{ id: string; cardId: string }>(db, "SELECT id, card_id AS cardId FROM checklists WHERE id = ?", id);
-  if (!row) throw notFound();
-  return { ...row, scheduleId: cardFor(db, userId, row.cardId).scheduleId };
-}
-
-function itemFor(db: DatabaseSync, userId: string, id: string) {
-  const row = get<{ id: string; listId: string; title: string; done: number; cardId: string | null }>(
-    db, "SELECT id, checklist_id AS listId, title, done, card_id AS cardId FROM items WHERE id = ?", id,
+async function checklistFor(db: Db, userId: string, id: string, deleted = false) {
+  const row = await db.get<{ id: string; cardId: string; deletedAt: number | null }>(
+    "SELECT id, card_id AS cardId, deleted_at AS deletedAt FROM checklists WHERE id = ?", id,
   );
-  if (!row) throw notFound();
-  return { ...row, scheduleId: checklistFor(db, userId, row.listId).scheduleId };
+  if (!row || (row.deletedAt !== null && !deleted)) throw notFound();
+  return { ...row, scheduleId: (await cardFor(db, userId, row.cardId)).scheduleId };
 }
 
-function placeCard(db: DatabaseSync, card: CardRow, status: Status, where: { beforeId: string | null } | "top") {
-  const column = all<{ id: string }>(
-    db,
-    "SELECT id FROM cards WHERE schedule_id = ? AND status = ? AND id != ? ORDER BY position, created_at DESC",
+async function itemFor(db: Db, userId: string, id: string, deleted = false) {
+  const row = await db.get<{ id: string; listId: string; title: string; done: number; cardId: string | null; deletedAt: number | null }>(
+    `SELECT i.id, i.checklist_id AS listId, i.title, i.done, c.id AS cardId, i.deleted_at AS deletedAt
+     FROM items i LEFT JOIN cards c ON c.id = i.card_id AND c.deleted_at IS NULL WHERE i.id = ?`,
+    id,
+  );
+  if (!row || (row.deletedAt !== null && !deleted)) throw notFound();
+  return { ...row, scheduleId: (await checklistFor(db, userId, row.listId)).scheduleId };
+}
+
+async function log(db: Db, cardId: string, userId: string, kind: Activity["kind"], text: string | null, id = newId()) {
+  await db.run(
+    "INSERT INTO activities (id, card_id, user_id, kind, text, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    id, cardId, userId, kind, text, Date.now(),
+  );
+}
+
+async function notify(
+  db: Db, me: string, card: { id: string; scheduleId: string }, kind: Notice["kind"], to: (string | null)[], text: string | null = null,
+) {
+  const reachable = new Set((await membersOf(db, card.scheduleId)).map((m) => m.id));
+  for (const userId of new Set(to)) {
+    if (!userId || userId === me || !reachable.has(userId)) continue;
+    await db.run(
+      "INSERT INTO notifications (user_id, actor_id, card_id, kind, text, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      userId, me, card.id, kind, text && [...text].slice(0, 200).join(""), Date.now(),
+    );
+  }
+}
+
+const assigneesOf = async (db: Db, cardId: string) =>
+  (await db.all<{ id: string }>("SELECT user_id AS id FROM card_assignees WHERE card_id = ? ORDER BY position", cardId)).map((r) => r.id);
+
+async function placeCard(
+  db: Db, me: string, card: CardRow, status: Status, where: { beforeId: string | null } | "top",
+  how: { kind?: "restored"; reason?: string | null } = {},
+) {
+  const column = (await db.all<{ id: string }>(
+    `SELECT id FROM cards WHERE schedule_id = ? AND status = ? AND deleted_at IS NULL AND id != ?
+     ORDER BY position, created_at DESC`,
     card.scheduleId, status, card.id,
-  ).map((r) => r.id);
+  )).map((r) => r.id);
   let at = column.length;
   if (where === "top") at = 0;
   else if (where.beforeId) {
@@ -286,27 +442,52 @@ function placeCard(db: DatabaseSync, card: CardRow, status: Status, where: { bef
     if (i >= 0) at = i;
   }
   column.splice(at, 0, card.id);
-  run(
-    db, "UPDATE cards SET status = ?, prev_status = ? WHERE id = ?",
-    status, card.status === status ? card.prevStatus : card.status, card.id,
+
+  const moved = card.status !== status;
+  const requested = status === "delete_requested";
+  if (moved) {
+    await db.run(
+      "UPDATE cards SET status = ?, prev_status = ?, delete_by = ?, delete_reason = ? WHERE id = ?",
+      status, card.status, requested ? me : null, requested ? how.reason || null : null, card.id,
+    );
+  }
+  await db.run(
+    `UPDATE cards SET position = FIELD(id, ${marks(column)}) WHERE id IN (${marks(column)})`, ...column, ...column,
   );
-  const setPosition = db.prepare("UPDATE cards SET position = ? WHERE id = ?");
-  column.forEach((id, i) => setPosition.run(i, id));
+  if (!moved) return;
 
   const done = itemDoneAfterMove(status);
-  if (done !== undefined) run(db, "UPDATE items SET done = ? WHERE card_id = ?", Number(done), card.id);
+  if (done !== undefined) await db.run("UPDATE items SET done = ? WHERE card_id = ?", Number(done), card.id);
+
+  if (requested) {
+    await log(db, card.id, me, "delete_requested", how.reason || null);
+    const managers = (await membersOf(db, card.scheduleId)).filter((m) => m.role === "manager").map((m) => m.id);
+    await notify(db, me, card, "delete_requested", managers, how.reason || null);
+  } else {
+    await log(db, card.id, me, how.kind ?? "status", status);
+    if (card.status === "delete_requested") await notify(db, me, card, "restored", [card.deleteBy]);
+  }
 }
 
-function insertCard(db: DatabaseSync, userId: string, id: string, scheduleId: string, title: string, status: Status) {
-  run(
-    db,
-    `INSERT INTO cards (id, schedule_id, title, status, position, created_by, created_at)
-     VALUES (?1, ?2, ?3, ?4,
-       (SELECT COALESCE(MIN(position), 1) - 1 FROM cards WHERE schedule_id = ?2 AND status = ?4), ?5, ?6)`,
-    id, scheduleId, title, status, userId, Date.now(),
+async function insertCard(db: Db, me: string, id: string, scheduleId: string, title: string, status: Status) {
+  const first = await db.get<{ position: number }>(
+    "SELECT COALESCE(MIN(position), 1) - 1 AS position FROM cards WHERE schedule_id = ? AND status = ?", scheduleId, status,
   );
-  run(db, "INSERT INTO card_assignees (card_id, user_id) VALUES (?, ?)", id, userId);
+  await db.run(
+    `INSERT INTO cards (id, schedule_id, title, description, status, position, created_by, created_at)
+     VALUES (?, ?, ?, '', ?, ?, ?, ?)`,
+    id, scheduleId, title, status, first!.position, me, Date.now(),
+  );
+  await db.run("INSERT INTO card_assignees (card_id, user_id, position) VALUES (?, ?, 0)", id, me);
+  await log(db, id, me, "created", null);
 }
+
+const nextPosition = async (db: Db, table: "checklists" | "items", parent: string, id: string) =>
+  (await db.get<{ n: number }>(`SELECT COALESCE(MAX(position), 0) + 1 AS n FROM ${table} WHERE ${parent} = ?`, id))!.n;
+
+/** 응답만 끊기고 저장은 된 요청을 다시 보내도 실패하지 않게 한다. */
+const exists = async (db: Db, table: "schedules" | "cards" | "checklists" | "items" | "activities", id: string) =>
+  (await db.get(`SELECT 1 AS x FROM ${table} WHERE id = ?`, id)) !== undefined;
 
 export type OpResult = {
   /** 변경을 알려야 하는 일정과 사람 */
@@ -316,218 +497,287 @@ export type OpResult = {
 };
 
 /** 모든 쓰기는 여기를 지난다. 권한 검사와 변경이 한 트랜잭션 안에서 일어난다. */
-export function execute(db: DatabaseSync, userId: string, op: Op): OpResult {
-  return tx(db, () => {
+export function execute(db: Database, userId: string, op: Op): Promise<OpResult> {
+  return db.tx(async (t) => {
+    await lockTrees(t, await schedulesOf(t, op));
     // 삭제·이동·내보내기 이후에는 대상자를 구할 수 없으므로 전후를 합친다.
     const before: string[] = [];
-    const note = (id: string) => before.push(...audienceOf(db, id));
-    const { scheduleId, data } = perform(db, userId, op, note);
-    return { scheduleId, data, audience: [...new Set([...before, ...audienceOf(db, scheduleId)])] };
+    const note = async (id: string) => void before.push(...(await audienceOf(t, id)));
+    const { scheduleId, data } = await perform(t, userId, op, note);
+    return { scheduleId, data, audience: [...new Set([...before, ...(await audienceOf(t, scheduleId))])] };
   });
 }
 
-function perform(
-  db: DatabaseSync, me: string, op: Op, note: (scheduleId: string) => void,
-): { scheduleId: string; data?: unknown } {
+async function perform(
+  db: Db, me: string, op: Op, note: (scheduleId: string) => Promise<void>,
+): Promise<{ scheduleId: string; data?: unknown }> {
+  const depthOf = async (id: string) =>
+    (await db.get<{ depth: number }>(`${ANCESTORS} SELECT MAX(depth) AS depth FROM up`, id))!.depth;
+  const tooDeep = () => new AppError(400, `일정은 ${MAX_DEPTH}단계까지 만들 수 있어요.`);
+
   switch (op.type) {
     case "schedule.create": {
       if (op.parentId) {
-        requireMember(db, me, op.parentId);
-        const { depth } = get<{ depth: number }>(db, `${ANCESTORS} SELECT MAX(depth) AS depth FROM up`, op.parentId)!;
-        if (depth + 2 > MAX_DEPTH) throw new AppError(400, `일정은 ${MAX_DEPTH}단계까지 만들 수 있어요.`);
+        await requireMember(db, me, op.parentId);
+        if ((await depthOf(op.parentId)) + 2 > MAX_DEPTH) throw tooDeep();
       }
-      run(
-        db, "INSERT INTO schedules (id, parent_id, name, created_at) VALUES (?, ?, ?, ?)",
-        op.id, op.parentId, op.name, Date.now(),
+      if (await exists(db, "schedules", op.id)) {
+        await requireMember(db, me, op.id);
+        return { scheduleId: op.id };
+      }
+      await db.run(
+        "INSERT INTO schedules (id, parent_id, name, created_at) VALUES (?, ?, ?, ?)", op.id, op.parentId, op.name, Date.now(),
       );
-      if (roleOf(db, me, op.id) !== "manager") {
-        run(db, "INSERT INTO members (schedule_id, user_id, role) VALUES (?, ?, 'manager')", op.id, me);
+      if ((await roleOf(db, me, op.id)) !== "manager") {
+        await db.run("INSERT INTO members (schedule_id, user_id, role) VALUES (?, ?, 'manager')", op.id, me);
       }
       return { scheduleId: op.id };
     }
     case "schedule.rename":
-      requireManager(db, me, op.id);
-      run(db, "UPDATE schedules SET name = ? WHERE id = ?", op.name, op.id);
+      await requireManager(db, me, op.id);
+      await db.run("UPDATE schedules SET name = ? WHERE id = ?", op.name, op.id);
       return { scheduleId: op.id };
     case "schedule.move": {
-      requireManager(db, me, op.id);
+      await requireManager(db, me, op.id);
       // 하위 일정 관리자가 폴더째 빼내 상위 관리자의 권한을 끊을 수 없게 한다.
-      const from = get<{ parentId: string | null }>(db, "SELECT parent_id AS parentId FROM schedules WHERE id = ?", op.id)!;
-      if (from.parentId && roleOf(db, me, from.parentId) !== "manager") {
+      const from = await db.get<{ parentId: string | null }>("SELECT parent_id AS parentId FROM schedules WHERE id = ?", op.id);
+      if (from!.parentId && (await roleOf(db, me, from!.parentId)) !== "manager") {
         throw new AppError(403, "상위 일정의 관리자만 옮길 수 있어요.");
       }
-      note(op.id);
+      await note(op.id);
       if (op.parentId) {
-        requireMember(db, me, op.parentId);
-        const below = all<{ id: string; depth: number }>(db, `${DESCENDANTS} SELECT id, depth FROM down`, op.id);
+        await requireMember(db, me, op.parentId);
+        const below = await db.all<{ id: string; depth: number }>(`${DESCENDANTS} SELECT id, depth FROM down`, op.id);
         if (below.some((d) => d.id === op.parentId)) {
           throw new AppError(400, "자기 자신이나 하위 일정 안으로는 옮길 수 없어요.");
         }
-        const { depth } = get<{ depth: number }>(db, `${ANCESTORS} SELECT MAX(depth) AS depth FROM up`, op.parentId)!;
-        if (depth + 2 + Math.max(...below.map((d) => d.depth)) > MAX_DEPTH) {
-          throw new AppError(400, `일정은 ${MAX_DEPTH}단계까지 만들 수 있어요.`);
-        }
+        if ((await depthOf(op.parentId)) + 2 + Math.max(...below.map((d) => d.depth)) > MAX_DEPTH) throw tooDeep();
       }
-      run(db, "UPDATE schedules SET parent_id = ? WHERE id = ?", op.parentId, op.id);
+      await db.run("UPDATE schedules SET parent_id = ? WHERE id = ?", op.parentId, op.id);
       // 상속받던 관리 권한을 잃지 않도록 옮긴 사람을 직접 관리자로 남긴다.
-      if (roleOf(db, me, op.id) !== "manager") {
-        run(
-          db,
-          `INSERT INTO members (schedule_id, user_id, role) VALUES (?, ?, 'manager')
-           ON CONFLICT DO UPDATE SET role = 'manager'`,
+      if ((await roleOf(db, me, op.id)) !== "manager") {
+        await db.run(
+          "INSERT INTO members (schedule_id, user_id, role) VALUES (?, ?, 'manager') ON DUPLICATE KEY UPDATE role = 'manager'",
           op.id, me,
         );
       }
-      pruneAssignees(db, op.id);
+      await pruneAssignees(db, op.id);
       return { scheduleId: op.id };
     }
     case "schedule.delete":
-      requireManager(db, me, op.id);
-      note(op.id);
-      run(db, "DELETE FROM schedules WHERE id = ?", op.id);
+      await requireManager(db, me, op.id);
+      await note(op.id);
+      await db.run("DELETE FROM schedules WHERE id = ?", op.id);
       return { scheduleId: op.id };
 
     case "member.role": {
-      requireManager(db, me, op.scheduleId);
-      const { changes } = run(
-        db, "UPDATE members SET role = ? WHERE schedule_id = ? AND user_id = ?", op.role, op.scheduleId, op.userId,
-      );
-      if (!changes) throw new AppError(400, "상위 일정에서 물려받은 권한은 상위 일정에서 바꿀 수 있어요.");
-      requireSomeManager(db, op.scheduleId);
+      await requireManager(db, me, op.scheduleId);
+      const direct = await db.get("SELECT 1 AS x FROM members WHERE schedule_id = ? AND user_id = ?", op.scheduleId, op.userId);
+      if (!direct) throw inheritedOnly();
+      await db.run("UPDATE members SET role = ? WHERE schedule_id = ? AND user_id = ?", op.role, op.scheduleId, op.userId);
+      await requireSomeManager(db, op.scheduleId);
       return { scheduleId: op.scheduleId };
     }
     case "member.remove": {
-      if (op.userId === me) requireMember(db, me, op.scheduleId);
-      else requireManager(db, me, op.scheduleId);
-      note(op.scheduleId);
-      const direct = get(
-        db, "SELECT 1 FROM members WHERE schedule_id = ? AND user_id = ?", op.scheduleId, op.userId,
-      );
-      if (!direct) throw new AppError(400, "상위 일정에서 물려받은 권한은 상위 일정에서 바꿀 수 있어요.");
+      if (op.userId === me) await requireMember(db, me, op.scheduleId);
+      else await requireManager(db, me, op.scheduleId);
+      await note(op.scheduleId);
+      const direct = await db.get("SELECT 1 AS x FROM members WHERE schedule_id = ? AND user_id = ?", op.scheduleId, op.userId);
+      if (!direct) throw inheritedOnly();
       // 하위 일정에 직접 부여된 권한까지 거둬야 실제로 내보내진다.
-      const below = all<{ id: string }>(db, `${DESCENDANTS} SELECT id FROM down`, op.scheduleId);
-      for (const { id } of below) {
-        run(db, "DELETE FROM members WHERE schedule_id = ? AND user_id = ?", id, op.userId);
-      }
-      for (const { id } of below) requireSomeManager(db, id);
-      pruneAssignees(db, op.scheduleId);
+      const below = (await db.all<{ id: string }>(`${DESCENDANTS} SELECT id FROM down`, op.scheduleId)).map((r) => r.id);
+      await db.run(`DELETE FROM members WHERE user_id = ? AND schedule_id IN (${marks(below)})`, op.userId, ...below);
+      for (const id of below) await requireSomeManager(db, id);
+      await pruneAssignees(db, op.scheduleId);
+      await db.run(
+        `DELETE n FROM notifications n JOIN cards c ON c.id = n.card_id
+         WHERE n.user_id = ? AND c.schedule_id IN (${marks(below)})`,
+        op.userId, ...below,
+      );
       return { scheduleId: op.scheduleId };
     }
     case "invite.create": {
-      requireManager(db, me, op.scheduleId);
+      await requireManager(db, me, op.scheduleId);
       const invite = { token: randomBytes(18).toString("base64url"), expiresAt: Date.now() + INVITE_TTL };
-      run(
-        db,
-        `INSERT INTO invites (schedule_id, token, expires_at) VALUES (?, ?, ?)
-         ON CONFLICT (schedule_id) DO UPDATE SET token = excluded.token, expires_at = excluded.expires_at`,
-        op.scheduleId, invite.token, invite.expiresAt,
+      await db.run("DELETE FROM invites WHERE schedule_id = ?", op.scheduleId);
+      await db.run(
+        "INSERT INTO invites (schedule_id, token, expires_at) VALUES (?, ?, ?)", op.scheduleId, invite.token, invite.expiresAt,
       );
       return { scheduleId: op.scheduleId, data: invite };
     }
     case "invite.revoke":
-      requireManager(db, me, op.scheduleId);
-      run(db, "DELETE FROM invites WHERE schedule_id = ?", op.scheduleId);
+      await requireManager(db, me, op.scheduleId);
+      await db.run("DELETE FROM invites WHERE schedule_id = ?", op.scheduleId);
       return { scheduleId: op.scheduleId };
 
     case "card.create":
-      requireMember(db, me, op.scheduleId);
-      insertCard(db, me, op.id, op.scheduleId, op.title, "todo");
+      await requireMember(db, me, op.scheduleId);
+      if (await exists(db, "cards", op.id)) return { scheduleId: (await cardFor(db, me, op.id)).scheduleId };
+      await insertCard(db, me, op.id, op.scheduleId, op.title, "todo");
       return { scheduleId: op.scheduleId };
     case "card.update": {
-      const card = cardFor(db, me, op.id);
+      const card = await cardFor(db, me, op.id);
       if (op.title !== undefined) {
-        run(db, "UPDATE cards SET title = ? WHERE id = ?", op.title, card.id);
-        run(db, "UPDATE items SET title = ? WHERE card_id = ?", op.title, card.id);
+        await db.run("UPDATE cards SET title = ? WHERE id = ?", op.title, card.id);
+        await db.run("UPDATE items SET title = ? WHERE card_id = ?", op.title, card.id);
       }
-      if (op.description !== undefined) run(db, "UPDATE cards SET description = ? WHERE id = ?", op.description, card.id);
-      if (op.dueDate !== undefined) run(db, "UPDATE cards SET due_date = ? WHERE id = ?", op.dueDate, card.id);
+      if (op.description !== undefined) await db.run("UPDATE cards SET description = ? WHERE id = ?", op.description, card.id);
+      if (op.dueDate !== undefined) await db.run("UPDATE cards SET due_date = ? WHERE id = ?", op.dueDate, card.id);
       return { scheduleId: card.scheduleId };
     }
     case "card.assign": {
-      const card = cardFor(db, me, op.id);
-      const allowed = new Set(membersOf(db, card.scheduleId).map((m) => m.id));
-      if (op.userIds.some((id) => !allowed.has(id))) throw new AppError(400, "일정 멤버만 담당자로 지정할 수 있어요.");
-      run(db, "DELETE FROM card_assignees WHERE card_id = ?", card.id);
-      for (const id of new Set(op.userIds)) {
-        run(db, "INSERT INTO card_assignees (card_id, user_id) VALUES (?, ?)", card.id, id);
+      const card = await cardFor(db, me, op.id);
+      const members = new Map((await membersOf(db, card.scheduleId)).map((m) => [m.id, m.name]));
+      const next = [...new Set(op.userIds)];
+      if (next.some((id) => !members.has(id))) throw new AppError(400, "일정 멤버만 담당자로 지정할 수 있어요.");
+      const prev = await assigneesOf(db, card.id);
+      await db.run("DELETE FROM card_assignees WHERE card_id = ?", card.id);
+      for (const [i, id] of next.entries()) {
+        await db.run("INSERT INTO card_assignees (card_id, user_id, position) VALUES (?, ?, ?)", card.id, id, i);
       }
+      await notify(db, me, card, "assigned", next.filter((id) => !prev.includes(id)));
+      // 잘못 눌렀다 바로 뺀 경우, 아직 읽지 않은 알림은 거둔다.
+      for (const id of prev.filter((p) => !next.includes(p))) {
+        await db.run(
+          "DELETE FROM notifications WHERE user_id = ? AND card_id = ? AND kind = 'assigned' AND read_at IS NULL", id, card.id,
+        );
+      }
+      // 여러 명을 이어서 고르면 기록은 하나로 합친다.
+      const names = next.map((id) => members.get(id)).join(", ");
+      const last = await db.get<{ id: string; kind: string; userId: string | null; createdAt: number }>(
+        "SELECT id, kind, user_id AS userId, created_at AS createdAt FROM activities WHERE card_id = ? ORDER BY seq DESC LIMIT 1", card.id,
+      );
+      if (last?.kind === "assigned" && last.userId === me && Date.now() - last.createdAt < 120_000) {
+        await db.run("UPDATE activities SET text = ? WHERE id = ?", names, last.id);
+      } else await log(db, card.id, me, "assigned", names);
       return { scheduleId: card.scheduleId };
     }
     case "card.move": {
-      const card = cardFor(db, me, op.id);
-      placeCard(db, card, op.status, { beforeId: op.beforeId });
+      const card = await cardFor(db, me, op.id);
+      await placeCard(db, me, card, op.status, { beforeId: op.beforeId });
+      return { scheduleId: card.scheduleId };
+    }
+    case "card.requestDelete": {
+      const card = await cardFor(db, me, op.id);
+      await placeCard(db, me, card, "delete_requested", "top", { reason: op.reason });
       return { scheduleId: card.scheduleId };
     }
     case "card.restore": {
-      const card = cardFor(db, me, op.id);
-      if (card.status === "delete_requested") placeCard(db, card, restoreStatus(card.prevStatus), "top");
+      const card = await cardFor(db, me, op.id);
+      if (card.status === "delete_requested") {
+        await placeCard(db, me, card, restoreStatus(card.prevStatus), "top", { kind: "restored" });
+      }
       return { scheduleId: card.scheduleId };
     }
     case "card.delete": {
-      const card = cardFor(db, me, op.id);
-      requireManager(db, me, card.scheduleId);
-      run(db, "DELETE FROM cards WHERE id = ?", card.id);
+      const card = await cardFor(db, me, op.id);
+      await requireManager(db, me, card.scheduleId);
+      await db.run("UPDATE cards SET deleted_at = ? WHERE id = ?", Date.now(), card.id);
+      await notify(db, me, card, "deleted", [card.deleteBy, ...(await assigneesOf(db, card.id))]);
+      return { scheduleId: card.scheduleId };
+    }
+    case "card.undelete": {
+      const card = await cardFor(db, me, op.id, true);
+      await requireManager(db, me, card.scheduleId);
+      await db.run("UPDATE cards SET deleted_at = NULL WHERE id = ?", card.id);
+      await db.run("DELETE FROM notifications WHERE card_id = ? AND kind = 'deleted'", card.id);
+      // 지워진 동안 아이템 쪽에서 바뀐 내용이 있으면 아이템을 따른다.
+      const item = await db.get<{ title: string; done: number }>("SELECT title, done FROM items WHERE card_id = ?", card.id);
+      if (item) {
+        await db.run("UPDATE cards SET title = ? WHERE id = ?", item.title, card.id);
+        const after = statusAfterToggle(card, item.done === 1);
+        if (after.status !== card.status) await placeCard(db, me, card, after.status, "top");
+      }
+      return { scheduleId: card.scheduleId };
+    }
+
+    case "comment.create": {
+      const card = await cardFor(db, me, op.cardId);
+      if (await exists(db, "activities", op.id)) return { scheduleId: card.scheduleId };
+      const earlier = await db.all<{ id: string | null }>(
+        "SELECT DISTINCT user_id AS id FROM activities WHERE card_id = ? AND kind = 'comment'", card.id,
+      );
+      await log(db, card.id, me, "comment", op.text, op.id);
+      await notify(
+        db, me, card, "comment",
+        [card.createdBy, ...(await assigneesOf(db, card.id)), ...earlier.map((r) => r.id)], op.text,
+      );
+      return { scheduleId: card.scheduleId };
+    }
+    case "comment.delete": {
+      const comment = await db.get<{ cardId: string; userId: string | null }>(
+        "SELECT card_id AS cardId, user_id AS userId FROM activities WHERE id = ? AND kind = 'comment'", op.id,
+      );
+      if (!comment) throw notFound();
+      const card = await cardFor(db, me, comment.cardId);
+      if (comment.userId !== me) await requireManager(db, me, card.scheduleId);
+      await db.run("DELETE FROM activities WHERE id = ?", op.id);
       return { scheduleId: card.scheduleId };
     }
 
     case "checklist.create": {
-      const card = cardFor(db, me, op.cardId);
-      run(
-        db,
-        `INSERT INTO checklists (id, card_id, title, position)
-         VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(position), 0) + 1 FROM checklists WHERE card_id = ?2))`,
-        op.id, card.id, op.title,
-      );
+      const card = await cardFor(db, me, op.cardId);
+      if (await exists(db, "checklists", op.id)) return { scheduleId: card.scheduleId };
+      const position = await nextPosition(db, "checklists", "card_id", card.id);
+      await db.run("INSERT INTO checklists (id, card_id, title, position) VALUES (?, ?, ?, ?)", op.id, card.id, op.title, position);
       return { scheduleId: card.scheduleId };
     }
     case "checklist.rename": {
-      const list = checklistFor(db, me, op.id);
-      run(db, "UPDATE checklists SET title = ? WHERE id = ?", op.title, list.id);
+      const list = await checklistFor(db, me, op.id);
+      await db.run("UPDATE checklists SET title = ? WHERE id = ?", op.title, list.id);
       return { scheduleId: list.scheduleId };
     }
     case "checklist.delete": {
-      const list = checklistFor(db, me, op.id);
-      run(db, "DELETE FROM checklists WHERE id = ?", list.id);
+      const list = await checklistFor(db, me, op.id);
+      await db.run("UPDATE checklists SET deleted_at = ? WHERE id = ?", Date.now(), list.id);
+      return { scheduleId: list.scheduleId };
+    }
+    case "checklist.undelete": {
+      const list = await checklistFor(db, me, op.id, true);
+      await db.run("UPDATE checklists SET deleted_at = NULL WHERE id = ?", list.id);
       return { scheduleId: list.scheduleId };
     }
 
     case "item.create": {
-      const list = checklistFor(db, me, op.checklistId);
-      run(
-        db,
-        `INSERT INTO items (id, checklist_id, title, position)
-         VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(position), 0) + 1 FROM items WHERE checklist_id = ?2))`,
-        op.id, list.id, op.title,
-      );
+      const list = await checklistFor(db, me, op.checklistId);
+      if (await exists(db, "items", op.id)) return { scheduleId: list.scheduleId };
+      const position = await nextPosition(db, "items", "checklist_id", list.id);
+      await db.run("INSERT INTO items (id, checklist_id, title, position) VALUES (?, ?, ?, ?)", op.id, list.id, op.title, position);
       return { scheduleId: list.scheduleId };
     }
     case "item.rename": {
-      const item = itemFor(db, me, op.id);
-      run(db, "UPDATE items SET title = ? WHERE id = ?", op.title, item.id);
-      if (item.cardId) run(db, "UPDATE cards SET title = ? WHERE id = ?", op.title, item.cardId);
+      const item = await itemFor(db, me, op.id);
+      await db.run("UPDATE items SET title = ? WHERE id = ?", op.title, item.id);
+      if (item.cardId) await db.run("UPDATE cards SET title = ? WHERE id = ?", op.title, item.cardId);
       return { scheduleId: item.scheduleId };
     }
     case "item.toggle": {
-      const item = itemFor(db, me, op.id);
-      run(db, "UPDATE items SET done = ? WHERE id = ?", Number(op.done), item.id);
+      const item = await itemFor(db, me, op.id);
+      await db.run("UPDATE items SET done = ? WHERE id = ?", Number(op.done), item.id);
       if (item.cardId) {
-        const card = cardFor(db, me, item.cardId);
+        const card = await cardFor(db, me, item.cardId);
         const after = statusAfterToggle(card, op.done);
-        if (after.status !== card.status) placeCard(db, card, after.status, "top");
-        else run(db, "UPDATE cards SET prev_status = ? WHERE id = ?", after.prevStatus, card.id);
+        if (after.status !== card.status) await placeCard(db, me, card, after.status, "top");
+        else await db.run("UPDATE cards SET prev_status = ? WHERE id = ?", after.prevStatus, card.id);
       }
       return { scheduleId: item.scheduleId };
     }
     case "item.delete": {
-      const item = itemFor(db, me, op.id);
-      run(db, "DELETE FROM items WHERE id = ?", item.id);
+      const item = await itemFor(db, me, op.id);
+      await db.run("UPDATE items SET deleted_at = ? WHERE id = ?", Date.now(), item.id);
+      return { scheduleId: item.scheduleId };
+    }
+    case "item.undelete": {
+      const item = await itemFor(db, me, op.id, true);
+      await db.run("UPDATE items SET deleted_at = NULL WHERE id = ?", item.id);
       return { scheduleId: item.scheduleId };
     }
     case "item.promote": {
-      const item = itemFor(db, me, op.id);
+      const item = await itemFor(db, me, op.id);
+      if (item.cardId === op.cardId) return { scheduleId: item.scheduleId };
       if (item.cardId) throw new AppError(409, "이미 백로그 카드로 추가된 아이템이에요.");
-      insertCard(db, me, op.cardId, item.scheduleId, item.title, item.done ? "done" : "todo");
-      run(db, "UPDATE items SET card_id = ? WHERE id = ?", op.cardId, item.id);
+      await insertCard(db, me, op.cardId, item.scheduleId, item.title, item.done ? "done" : "todo");
+      await db.run("UPDATE items SET card_id = ? WHERE id = ?", op.cardId, item.id);
       return { scheduleId: item.scheduleId };
     }
   }

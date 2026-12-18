@@ -6,5 +6,5 @@ import { search } from "@/lib/server/store";
 export const GET = route(async (request) => {
   const user = await requireUser();
   const query = (new URL(request.url).searchParams.get("q") ?? "").trim().slice(0, 100);
-  return Response.json(query ? search(getDb(), user.id, query) : []);
+  return Response.json(query ? await search(await getDb(), user.id, query) : []);
 });

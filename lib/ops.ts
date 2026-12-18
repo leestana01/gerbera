@@ -27,17 +27,24 @@ export const opSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("card.assign"), id, userIds: z.array(id).max(100) }),
   /** beforeId 카드 바로 앞에 놓는다. null 이면 열의 맨 끝. */
   z.object({ type: z.literal("card.move"), id, status: z.enum(STATUSES), beforeId: id.nullable() }),
+  z.object({ type: z.literal("card.requestDelete"), id, reason: z.string().trim().max(200) }),
   z.object({ type: z.literal("card.restore"), id }),
+  /* 삭제는 30일 동안 되돌릴 수 있다 (undelete). */
   z.object({ type: z.literal("card.delete"), id }),
+  z.object({ type: z.literal("card.undelete"), id }),
+  z.object({ type: z.literal("comment.create"), id, cardId: id, text: z.string().trim().min(1).max(2000) }),
+  z.object({ type: z.literal("comment.delete"), id }),
 
   z.object({ type: z.literal("checklist.create"), id, cardId: id, title }),
   z.object({ type: z.literal("checklist.rename"), id, title }),
   z.object({ type: z.literal("checklist.delete"), id }),
+  z.object({ type: z.literal("checklist.undelete"), id }),
 
   z.object({ type: z.literal("item.create"), id, checklistId: id, title }),
   z.object({ type: z.literal("item.rename"), id, title }),
   z.object({ type: z.literal("item.toggle"), id, done: z.boolean() }),
   z.object({ type: z.literal("item.delete"), id }),
+  z.object({ type: z.literal("item.undelete"), id }),
   z.object({ type: z.literal("item.promote"), id, cardId: id }),
 ]);
 

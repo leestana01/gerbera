@@ -3,8 +3,6 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
-  // 로컬 DB 가 배포 산출물에 섞이지 않게 한다.
-  outputFileTracingExcludes: { "/**": ["./data/**"] },
   experimental: {
     agentFeedback: true,
   },

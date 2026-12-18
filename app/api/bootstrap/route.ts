@@ -7,6 +7,7 @@ import { bootstrap } from "@/lib/server/store";
 export const GET = route(async () => {
   const user = await requireUser();
   const token = (await sessionToken())!;
-  if (extendSession(getDb(), token)) await setSessionCookie(token);
-  return Response.json(bootstrap(getDb(), user));
+  const db = await getDb();
+  if (await extendSession(db, token)) await setSessionCookie(token);
+  return Response.json(await bootstrap(db, user));
 });

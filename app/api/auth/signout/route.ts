@@ -6,7 +6,7 @@ import { sessionToken } from "@/lib/server/session";
 
 export const POST = route(async () => {
   const token = await sessionToken();
-  if (token) destroySession(getDb(), token);
+  if (token) await destroySession(await getDb(), token);
   (await cookies()).delete(SESSION_COOKIE);
   return Response.json({ ok: true });
 });

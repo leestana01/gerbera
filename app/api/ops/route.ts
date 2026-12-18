@@ -7,7 +7,7 @@ import { execute } from "@/lib/server/store";
 
 export const POST = route(async (request) => {
   const user = await requireUser();
-  const { scheduleId, audience, data } = execute(getDb(), user.id, await readJson(request, opSchema));
-  bus().emit("change", { scheduleId, audience, origin: request.headers.get("x-client-id") });
+  const { audience, data } = await execute(await getDb(), user.id, await readJson(request, opSchema));
+  bus().emit("change", { audience, origin: request.headers.get("x-client-id") });
   return Response.json({ data: data ?? null });
 });

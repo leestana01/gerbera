@@ -8,7 +8,8 @@ import { acceptInvite, audienceOf } from "@/lib/server/store";
 export const POST = route(async (request) => {
   const user = await requireUser();
   const { token } = await readJson(request, z.object({ token: z.string().max(100) }));
-  const scheduleId = acceptInvite(getDb(), user.id, token);
-  bus().emit("change", { scheduleId, audience: audienceOf(getDb(), scheduleId), origin: null });
+  const db = await getDb();
+  const scheduleId = await acceptInvite(db, user.id, token);
+  bus().emit("change", { audience: await audienceOf(db, scheduleId), origin: null });
   return Response.json({ scheduleId });
 });

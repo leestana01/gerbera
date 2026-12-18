@@ -5,5 +5,5 @@ import { myCards } from "@/lib/server/store";
 
 export const GET = route(async () => {
   const user = await requireUser();
-  return Response.json(myCards(getDb(), user.id));
+  return Response.json(await myCards(await getDb(), user.id));
 });

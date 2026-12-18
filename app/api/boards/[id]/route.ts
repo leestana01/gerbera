@@ -5,5 +5,5 @@ import { getBoard } from "@/lib/server/store";
 
 export const GET = route(async (_request, { params }: { params: Promise<{ id: string }> }) => {
   const user = await requireUser();
-  return Response.json(getBoard(getDb(), user.id, (await params).id));
+  return Response.json(await getBoard(await getDb(), user.id, (await params).id));
 });

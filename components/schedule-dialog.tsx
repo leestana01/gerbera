@@ -4,7 +4,8 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useRemote } from "@/lib/client/data";
 import { toast } from "@/lib/client/toast";
-import type { Board, InviteInfo, Member, Role } from "@/lib/types";
+import { timeLabel } from "@/lib/client/date";
+import type { Board, InviteInfo, Member, Role, TrashedCard } from "@/lib/types";
 import { Link as LinkIcon } from "./icons";
 import { flatten, useAct, useSession } from "./session";
 import { Avatar, Confirm, Dialog, Editable, MenuCheck, MenuItem, MenuLine, Popup } from "./ui";
@@ -60,12 +61,13 @@ export function ScheduleDialog({ board, open, onClose }: { board: Board; open: b
             {board.members.map((m) => (
               <li key={m.id} className="flex min-h-10 items-center gap-2.5">
                 <Avatar user={m} size={24} />
-                <span className="min-w-0 flex-1 truncate">{m.name} <span className="text-xs text-faint">{m.username}</span></span>
+                <span className="min-w-0 flex-1 truncate">{m.name} <span className="text-xs text-faint">{m.email}</span></span>
                 <RoleControl member={m} editable={manager && !m.inherited && m.id !== user.id} board={board} />
               </li>
             ))}
           </ul>
           {manager && open && <Invite board={board} />}
+          {manager && open && <Trash board={board} />}
 
           <div className="mt-6 flex gap-4 border-t border-line pt-4 text-soft">
             {me && !me.inherited && (
@@ -81,6 +83,7 @@ export function ScheduleDialog({ board, open, onClose }: { board: Board; open: b
         title={`‘${board.name}’ 일정을 삭제할까요?`}
         body={<>카드 {board.cards.length}개{below.size > 1 && <>와 하위 일정 {below.size - 1}개(안의 카드 포함)</>}가 모두 사라지고, 되돌릴 수 없어요.</>}
         action="일정 삭제"
+        typeToConfirm={board.cards.length > 0 || below.size > 1 ? board.name : undefined}
         onConfirm={() => leaveWith({ type: "schedule.delete", id: board.id })}
       />
       <Confirm
@@ -97,17 +100,50 @@ export function ScheduleDialog({ board, open, onClose }: { board: Board; open: b
 
 function RoleControl({ member, editable, board }: { member: Member; editable: boolean; board: Board }) {
   const act = useAct(board.id);
+  const [removing, setRemoving] = useState(false);
   if (!editable) {
     return <span className="text-soft" title={member.inherited ? "상위 일정에서 물려받은 권한" : undefined}>{ROLE[member.role]}{member.inherited && " · 상위"}</span>;
   }
   const setRole = (role: Role) => member.role !== role && act({ type: "member.role", scheduleId: board.id, userId: member.id, role });
   return (
+    <>
     <Popup align="end" trigger={<button className="-mr-2 h-8 rounded-md px-2 text-soft hover:bg-hover hover:text-ink pointer-coarse:h-10">{ROLE[member.role]}</button>}>
       <MenuCheck checked={member.role === "manager"} onCheckedChange={() => setRole("manager")}>관리자</MenuCheck>
       <MenuCheck checked={member.role === "member"} onCheckedChange={() => setRole("member")}>멤버</MenuCheck>
       <MenuLine />
-      <MenuItem danger onSelect={() => act({ type: "member.remove", scheduleId: board.id, userId: member.id })}>내보내기</MenuItem>
+      <MenuItem danger onSelect={() => setRemoving(true)}>내보내기</MenuItem>
     </Popup>
+    <Confirm
+      open={removing}
+      onClose={() => setRemoving(false)}
+      title={`${member.name} 님을 내보낼까요?`}
+      body="하위 일정에서도 함께 나가고, 맡고 있던 카드의 담당자에서 빠져요. 만든 카드와 댓글은 남습니다."
+      action="내보내기"
+      onConfirm={() => act({ type: "member.remove", scheduleId: board.id, userId: member.id })}
+    />
+    </>
+  );
+}
+
+/** 지운 지 30일이 안 된 카드. 없으면 자리를 차지하지 않는다. */
+function Trash({ board }: { board: Board }) {
+  const act = useAct(board.id);
+  const { data } = useRemote<TrashedCard[]>(`/api/boards/${board.id}/trash`);
+  if (!data?.length) return null;
+  return (
+    <details className="mt-5">
+      <summary className="cursor-pointer text-soft hover:text-ink pointer-coarse:min-h-9">삭제된 카드 {data.length}</summary>
+      <p className="mt-1 text-xs text-faint">30일이 지나면 완전히 사라져요.</p>
+      <ul className="mt-1">
+        {data.map((c) => (
+          <li key={c.id} className="flex min-h-9 items-center gap-3">
+            <span className="min-w-0 flex-1 truncate">{c.title}</span>
+            <span className="flex-none text-xs text-faint">{timeLabel(c.deletedAt)}</span>
+            <button className="flex-none text-soft hover:text-ink pointer-coarse:min-h-11" onClick={() => act({ type: "card.undelete", id: c.id })}>되돌리기</button>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

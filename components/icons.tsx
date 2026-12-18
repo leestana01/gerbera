@@ -32,6 +32,10 @@ export const ToCard = (p: P) => <Svg {...p}><path d="M9 3h4v4M13 3 7.5 8.5M11.5 
 export const Calendar = (p: P) => <Svg {...p}><rect x="2.5" y="3.5" width="11" height="10" rx="1.5" /><path d="M2.5 6.8h11M5.5 2v2.5M10.5 2v2.5" /></Svg>;
 export const People = (p: P) => <Svg {...p}><circle cx="6" cy="5.5" r="2.3" /><path d="M1.8 13c.3-2.4 2-3.7 4.2-3.7s3.9 1.3 4.2 3.7M10.5 3.4a2.2 2.2 0 0 1 0 4.2M12 9.8c1.3.5 2 1.6 2.2 3.2" /></Svg>;
 export const Link = (p: P) => <Svg {...p}><path d="M6.7 9.3a2.5 2.5 0 0 0 3.6 0l2.2-2.2a2.5 2.5 0 0 0-3.6-3.6L8 4.4M9.3 6.7a2.5 2.5 0 0 0-3.6 0L3.5 8.9a2.5 2.5 0 0 0 3.6 3.6l.9-.9" /></Svg>;
+export const Eye = (p: P) => <Svg {...p}><path d="M1.5 8S3.8 3.8 8 3.8 14.5 8 14.5 8 12.2 12.2 8 12.2 1.5 8 1.5 8z" /><circle cx="8" cy="8" r="1.9" /></Svg>;
+export const EyeOff = (p: P) => <Svg {...p}><path d="M6.4 4c.5-.1 1-.2 1.6-.2 4.2 0 6.5 4.2 6.5 4.2s-.7 1.3-2 2.5M9.9 12c-.6.1-1.2.2-1.9.2C3.8 12.2 1.5 8 1.5 8s.9-1.7 2.6-2.9M2.5 2.5l11 11" /></Svg>;
+export const Bell = (p: P) => <Svg {...p}><path d="M3 11.5c1-1 1.2-2 1.2-4.2a3.8 3.8 0 0 1 7.6 0c0 2.2.2 3.2 1.2 4.2zM6.6 13.5a1.5 1.5 0 0 0 2.8 0" /></Svg>;
+export const Comment = (p: P) => <Svg {...p}><path d="M2.5 4.5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.2v-2.2h-.5a1 1 0 0 1-1-1z" /></Svg>;
 export const Parent = (p: P) => <Svg {...p}><path d="M3.5 3v4.5a2 2 0 0 0 2 2h7M9.5 6.5l3 3-3 3" /></Svg>;
 
 /** 상태는 색이 아니라 모양으로 구분한다: 빈 원 → 반 찬 원 → 채운 체크 / 점선. */

@@ -12,9 +12,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { uid } from "@/lib/client/data";
 import { dayLabel, today } from "@/lib/client/date";
 import { STATUS_LABEL, STATUSES, type Board as BoardData, type Card, type Status } from "@/lib/types";
-import { Parent, Plus, StatusGlyph } from "./icons";
+import { RequestDelete, useDeleteCard } from "./card-actions";
+import { Comment, Parent, Plus, StatusGlyph } from "./icons";
 import { useAct } from "./session";
-import { AddInput, Avatars, Confirm, cx, StatusMenu } from "./ui";
+import { AddInput, Avatars, cx, StatusMenu } from "./ui";
 
 type Columns = Record<Status, string[]>;
 type Source = { cardId: string; title: string };
@@ -38,7 +39,8 @@ export function Board({ board, only, selectedId, onOpen }: {
 }) {
   const act = useAct(board.id);
   const [drag, setDrag] = useState<{ id: string; columns: Columns } | null>(null);
-  const [deleting, setDeleting] = useState<Card | null>(null);
+  const [requesting, setRequesting] = useState<Card | null>(null);
+  const remove = useDeleteCard(board.id);
   const [tab, setTab] = useState<Status>("todo");
   const track = useRef<HTMLDivElement>(null);
 
@@ -117,9 +119,9 @@ export function Board({ board, only, selectedId, onOpen }: {
     source: sources.get(card.id),
     selected: card.id === selectedId,
     onOpen,
-    onMove: (status: Status) => move(card.id, status),
+    onMove: (status: Status) => (status === "delete_requested" ? setRequesting(card) : move(card.id, status)),
     onRestore: () => act({ type: "card.restore", id: card.id }),
-    onDelete: board.role === "manager" ? () => setDeleting(card) : undefined,
+    onDelete: board.role === "manager" ? () => remove(card) : undefined,
   });
 
   return (
@@ -187,14 +189,7 @@ export function Board({ board, only, selectedId, onOpen }: {
         <QuickAdd onAdd={add} />
       </div>
 
-      <Confirm
-        open={deleting !== null}
-        onClose={() => setDeleting(null)}
-        title="카드를 삭제할까요?"
-        body={<>‘{deleting?.title}’ 카드와 체크리스트가 사라지고, 되돌릴 수 없어요.</>}
-        action="삭제"
-        onConfirm={() => deleting && act({ type: "card.delete", id: deleting.id })}
-      />
+      <RequestDelete card={requesting} scheduleId={board.id} onClose={() => setRequesting(null)} />
     </>
   );
 }
@@ -281,7 +276,8 @@ function Row({ card, board, source, selected, onOpen, onMove, onRestore, onDelet
   const people = card.assignees.flatMap((id) => board.members.find((m) => m.id === id) ?? []);
   const finished = card.status === "done";
   const overdue = card.dueDate !== null && !finished && card.dueDate < today();
-  const hasMeta = card.dueDate || items.length > 0 || source;
+  const requester = board.members.find((m) => m.id === card.deleteBy);
+  const hasMeta = card.dueDate || items.length > 0 || card.comments > 0 || source;
 
   return (
     <div className={cx("relative -mx-2 flex items-start rounded-md px-1", selected ? "bg-hover" : "hover:bg-hover")}>
@@ -309,6 +305,9 @@ function Row({ card, board, source, selected, onOpen, onMove, onRestore, onDelet
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-soft">
             {items.length > 0 && <Progress done={done} total={items.length} />}
             {card.dueDate && <span className={cx(overdue && "text-gerbera")}>{dayLabel(card.dueDate)}</span>}
+            {card.comments > 0 && (
+              <span className="flex items-center gap-1 tabular-nums" role="img" aria-label={`댓글 ${card.comments}개`}><Comment width={12} height={12} />{card.comments}</span>
+            )}
             {source && (
               <span className="flex min-w-0 items-center gap-1" title={`‘${source.title}’의 체크리스트 아이템`}>
                 <Parent width={12} height={12} className="flex-none text-faint" />
@@ -316,6 +315,9 @@ function Row({ card, board, source, selected, onOpen, onMove, onRestore, onDelet
               </span>
             )}
           </div>
+        )}
+        {card.status === "delete_requested" && (requester || card.deleteReason) && (
+          <p className="mt-1 text-xs text-soft">{[requester && `${requester.name} 님이 요청`, card.deleteReason].filter(Boolean).join(" · ")}</p>
         )}
         {card.status === "delete_requested" && (
           <div className="relative z-1 mt-1.5 -ml-1.5 flex w-fit gap-1 text-xs">

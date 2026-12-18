@@ -8,7 +8,7 @@ import { bootstrap } from "@/lib/server/store";
 async function Gate({ children }: { children: ReactNode }) {
   const user = await currentUser();
   if (!user) redirect("/login");
-  return <Shell initial={bootstrap(getDb(), user)}>{children}</Shell>;
+  return <Shell initial={await bootstrap(await getDb(), user)}>{children}</Shell>;
 }
 
 export default function AppLayout({ children }: { children: ReactNode }) {

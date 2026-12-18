@@ -6,7 +6,7 @@ import { useState, type ReactNode } from "react";
 import { post, uid } from "@/lib/client/data";
 import { toast } from "@/lib/client/toast";
 import type { ScheduleNode } from "@/lib/types";
-import { Chevron, Folder, FolderOpen, Inbox, Logo, Plus, Search } from "./icons";
+import { Bell, Chevron, Folder, FolderOpen, Inbox, Logo, Plus, Search } from "./icons";
 import { pathOf, useAct, useSession } from "./session";
 import { AddInput, Avatar, cx, MenuItem, Popup } from "./ui";
 
@@ -15,8 +15,8 @@ const row = "flex h-8 items-center gap-2 rounded-md px-2 pointer-coarse:h-11";
 const Count = ({ n }: { n: number }) =>
   n > 0 ? <span className="text-xs text-faint tabular-nums" aria-label={`내 할 일 ${n}개`}>{n}</span> : null;
 
-export function Sidebar({ onFind, onAccount }: { onFind: () => void; onAccount: () => void }) {
-  const { user, schedules } = useSession();
+export function Sidebar({ onFind, onNotices, onAccount }: { onFind: () => void; onNotices: () => void; onAccount: () => void }) {
+  const { user, schedules, unread } = useSession();
   const pathname = usePathname();
   const router = useRouter();
   const act = useAct(null);
@@ -111,6 +111,11 @@ export function Sidebar({ onFind, onAccount }: { onFind: () => void; onAccount: 
           <span className="flex-1">내 작업</span>
           <Count n={schedules.reduce((sum, s) => sum + s.mine, 0)} />
         </Link>
+        <button onClick={onNotices} className={cx(row, "w-full text-left hover:bg-hover")}>
+          <Bell className="flex-none text-soft" />
+          <span className="flex-1">알림</span>
+          {unread > 0 && <span className="text-xs font-semibold text-gerbera tabular-nums" aria-label={`새 알림 ${unread}개`}>{unread > 99 ? "99+" : unread}</span>}
+        </button>
         <button onClick={onFind} className={cx(row, "w-full text-left hover:bg-hover")}>
           <Search className="flex-none text-soft" />
           <span className="flex-1">찾기</span>

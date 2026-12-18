@@ -14,3 +14,12 @@ export function dayLabel(day: string): string {
   const [y, m, d] = day.split("-").map(Number);
   return y === new Date().getFullYear() ? `${m}월 ${d}일` : `${y}. ${m}. ${d}.`;
 }
+
+/** 방금 · 5분 전 · 3시간 전 · 어제 · 4월 2일 */
+export function timeLabel(at: number): string {
+  const minutes = Math.floor((Date.now() - at) / 60_000);
+  if (minutes < 1) return "방금";
+  if (minutes < 60) return `${minutes}분 전`;
+  const day = toDay(new Date(at));
+  return day === today() ? `${Math.floor(minutes / 60)}시간 전` : dayLabel(day);
+}

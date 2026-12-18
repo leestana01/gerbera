@@ -4,19 +4,23 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { uid } from "@/lib/client/data";
 import { dayLabel, today } from "@/lib/client/date";
 import { STATUS_LABEL, type Board, type Card, type Checklist, type Item } from "@/lib/types";
+import { toast } from "@/lib/client/toast";
 import { Progress } from "./board";
+import { RequestDelete, useDeleteCard } from "./card-actions";
 import { Back, Calendar, Check, Close, Dots, Parent, People, Plus, StatusGlyph, ToCard } from "./icons";
 import { useAct } from "./session";
-import { AddInput, Avatar, Confirm, cx, Editable, MenuCheck, MenuItem, Popup, StatusMenu } from "./ui";
+import { Timeline } from "./timeline";
+import { AddInput, Avatar, cx, Editable, MenuCheck, MenuItem, Popup, StatusMenu } from "./ui";
 
 type Props = { board: Board; card: Card; onOpen: (id: string) => void; onClose: () => void };
 
 export function CardPanel({ board, card, onOpen, onClose }: Props) {
   const act = useAct(board.id);
-  const [confirming, setConfirming] = useState(false);
+  const [requesting, setRequesting] = useState(false);
+  const remove = useDeleteCard(board.id);
   const [freshList, setFreshList] = useState<string | null>(null);
   const source = board.cards.find((c) => c.checklists.some((l) => l.items.some((i) => i.cardId === card.id)));
-  const creator = board.members.find((m) => m.id === card.createdBy);
+  const requester = board.members.find((m) => m.id === card.deleteBy);
   const assignees = card.assignees.flatMap((id) => board.members.find((m) => m.id === id) ?? []);
   const requested = card.status === "delete_requested";
   const overdue = card.dueDate !== null && card.status !== "done" && card.dueDate < today();
@@ -38,24 +42,51 @@ export function CardPanel({ board, card, onOpen, onClose }: Props) {
     >
       <div className="flex h-13 flex-none items-center gap-1 px-4 max-md:px-2">
         <button className="icon-btn md:hidden" aria-label="보드로 돌아가기" onClick={onClose}><Back /></button>
-        <StatusMenu status={card.status} onSelect={(status) => act({ type: "card.move", id: card.id, status, beforeId: firstOf(board, card, status) })}>
+        <StatusMenu status={card.status} onSelect={(status) =>
+          status === "delete_requested"
+            ? setRequesting(true)
+            : act({ type: "card.move", id: card.id, status, beforeId: firstOf(board, card, status) })}>
           <button className="-ml-2 flex h-8 items-center gap-2 rounded-md px-2 font-medium hover:bg-hover data-[state=open]:bg-hover max-md:ml-0 pointer-coarse:h-10">
             <StatusGlyph status={card.status} /> {STATUS_LABEL[card.status]}
           </button>
         </StatusMenu>
         <span className="flex-1" />
         <Popup align="end" trigger={<button className="icon-btn" aria-label="카드 메뉴"><Dots /></button>}>
+          <MenuItem
+            onSelect={() =>
+              navigator.clipboard.writeText(window.location.href).then(
+                () => toast("카드 링크를 복사했어요. 일정 멤버만 열 수 있어요."),
+                () => toast("복사하지 못했어요. 주소창의 주소를 복사해 주세요."),
+              )}
+          >
+            링크 복사
+          </MenuItem>
           {requested ? (
             <MenuItem onSelect={() => act({ type: "card.restore", id: card.id })}>삭제 요청 되돌리기</MenuItem>
           ) : (
-            <MenuItem onSelect={() => act({ type: "card.move", id: card.id, status: "delete_requested", beforeId: null })}>삭제 요청</MenuItem>
+            <MenuItem onSelect={() => setRequesting(true)}>삭제 요청</MenuItem>
           )}
-          {board.role === "manager" && <MenuItem danger onSelect={() => setConfirming(true)}>카드 삭제</MenuItem>}
+          {board.role === "manager" && (
+            <MenuItem
+              danger
+              onSelect={() => {
+                onClose();
+                remove(card);
+              }}
+            >
+              카드 삭제
+            </MenuItem>
+          )}
         </Popup>
         <button className="icon-btn max-md:hidden" aria-label="닫기" onClick={onClose}><Close /></button>
       </div>
 
       <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 pb-[calc(2.5rem+env(safe-area-inset-bottom))] max-md:px-4">
+        {requested && (
+          <p className="mb-3 text-gerbera">
+            {requester ? `${requester.name} 님이 삭제를 요청했어요` : "삭제가 요청된 카드예요"}{card.deleteReason && `: ${card.deleteReason}`}
+          </p>
+        )}
         {source && (
           <button onClick={() => onOpen(source.id)} className="mb-1 flex max-w-full items-center gap-1 text-xs text-soft hover:text-ink pointer-coarse:min-h-9">
             <Parent width={12} height={12} className="flex-none" />
@@ -131,21 +162,9 @@ export function CardPanel({ board, card, onOpen, onClose }: Props) {
           />
         </label>
 
-        <p className="mt-8 text-xs text-faint">
-          {creator ? `${creator.name} · ` : ""}{new Date(card.createdAt).toLocaleDateString("ko-KR", { dateStyle: "long" })}에 만듦
-        </p>
+        <Timeline board={board} card={card} />
       </div>
-      <Confirm
-        open={confirming}
-        onClose={() => setConfirming(false)}
-        title="카드를 삭제할까요?"
-        body={<>‘{card.title}’ 카드와 체크리스트가 사라지고, 되돌릴 수 없어요.</>}
-        action="삭제"
-        onConfirm={() => {
-          onClose();
-          act({ type: "card.delete", id: card.id });
-        }}
-      />
+      <RequestDelete card={requesting ? card : null} scheduleId={board.id} onClose={() => setRequesting(false)} />
     </aside>
   );
 }
@@ -191,8 +210,10 @@ function DueDate({ value, overdue, onChange }: { value: string | null; overdue: 
 
 function ChecklistSection({ board, list, focus, onOpen }: { board: Board; list: Checklist; focus: boolean; onOpen: (id: string) => void }) {
   const act = useAct(board.id);
-  const [confirming, setConfirming] = useState(false);
-  const remove = () => act({ type: "checklist.delete", id: list.id });
+  const remove = async () => {
+    const result = await act({ type: "checklist.delete", id: list.id });
+    if (result.ok) toast("체크리스트를 지웠어요.", { label: "되돌리기", run: () => act({ type: "checklist.undelete", id: list.id }) });
+  };
   return (
     <section className="mt-7" aria-label={list.title}>
       <div className="flex items-center gap-2 border-b border-line pb-1">
@@ -207,7 +228,7 @@ function ChecklistSection({ board, list, focus, onOpen }: { board: Board; list: 
           <span className="text-xs text-soft"><Progress done={list.items.filter((i) => i.done).length} total={list.items.length} /></span>
         )}
         <Popup align="end" trigger={<button className="icon-btn -mr-1.5" aria-label={`${list.title} 메뉴`}><Dots /></button>}>
-          <MenuItem danger onSelect={() => (list.items.length ? setConfirming(true) : remove())}>체크리스트 삭제</MenuItem>
+          <MenuItem danger onSelect={remove}>체크리스트 삭제</MenuItem>
         </Popup>
       </div>
       <ul>
@@ -222,20 +243,16 @@ function ChecklistSection({ board, list, focus, onOpen }: { board: Board; list: 
           onAdd={(title) => act({ type: "item.create", id: uid(), checklistId: list.id, title })}
         />
       </label>
-      <Confirm
-        open={confirming}
-        onClose={() => setConfirming(false)}
-        title="체크리스트를 삭제할까요?"
-        body={<>‘{list.title}’의 아이템 {list.items.length}개가 사라져요. 카드로 추가한 것은 보드에 남습니다.</>}
-        action="삭제"
-        onConfirm={remove}
-      />
     </section>
   );
 }
 
 function ItemRow({ board, item, onOpen }: { board: Board; item: Item; onOpen: (id: string) => void }) {
   const act = useAct(board.id);
+  const remove = async () => {
+    const result = await act({ type: "item.delete", id: item.id });
+    if (result.ok) toast("아이템을 지웠어요.", { label: "되돌리기", run: () => act({ type: "item.undelete", id: item.id }) });
+  };
   const linked = item.cardId ? board.cards.find((c) => c.id === item.cardId) : undefined;
   return (
     <li className="group -mx-2 flex items-start rounded-md px-2 focus-within:bg-hover hover:bg-hover">
@@ -277,7 +294,7 @@ function ItemRow({ board, item, onOpen }: { board: Board; item: Item; onOpen: (i
         </button>
       )}
       <button
-        onClick={() => act({ type: "item.delete", id: item.id })}
+        onClick={remove}
         aria-label={`${item.title} 지우기`}
         title={linked ? "아이템 지우기 (카드는 남아요)" : "아이템 지우기"}
         className="icon-btn mt-0.5 -mr-1.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:mt-1 touch:text-faint touch:opacity-100"

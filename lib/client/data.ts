@@ -26,6 +26,25 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 지하철에서 잠깐 끊기거나 서버가 교체되는 동안 쓴 내용을 잃지 않도록 다시 보낸다.
+ * 모든 op 는 화면에서 만든 id 를 쓰므로 두 번 도착해도 결과가 같다.
+ */
+async function persist<T>(send: () => Promise<T>): Promise<T> {
+  for (const delay of [1000, 2000, 4000, 8000]) {
+    try {
+      return await send();
+    } catch (error) {
+      if (!(error instanceof RequestError && [0, 502, 503, 504].includes(error.status))) throw error;
+      if (delay === 2000) toast("연결이 불안정해요. 저장을 다시 시도하고 있어요.");
+      await wait(delay);
+    }
+  }
+  return send();
+}
+
 const CLIENT_ID = typeof window === "undefined" ? "" : uid();
 
 export const post = <T = unknown>(url: string, body: unknown = {}) =>
@@ -39,6 +58,8 @@ const fetcher = <T>(url: string) => request<T>(url);
 
 export const BOOTSTRAP = "/api/bootstrap";
 export const MY = "/api/my";
+export const NOTICES = "/api/notices";
+export const timelineKey = (cardId: string) => `/api/cards/${cardId}/timeline`;
 export const boardKey = (id: string) => `/api/boards/${id}`;
 
 /* ── 쓰기 ─────────────────────────────────────────────────────────────
@@ -63,7 +84,7 @@ export function dispatch<T = unknown>(op: Op, scheduleId: string | null, me: str
     mutate<Board>(key, (board) => board && applyOp(board, op, me), { revalidate: false });
   }
   pending++;
-  const request = queue.then(() => post<{ data: T }>("/api/ops", op));
+  const request = queue.then(() => persist(() => post<{ data: T }>("/api/ops", op)));
   queue = request.catch(() => {});
   return request
     .then(({ data }): Result<T> => ({ ok: true, data }))
@@ -74,8 +95,18 @@ export function dispatch<T = unknown>(op: Op, scheduleId: string | null, me: str
     .finally(() => {
       if (--pending > 0) return;
       for (const key of [...touched, BOOTSTRAP, MY]) mutate(key);
+      mutate((key) => typeof key === "string" && /^\/api\/(cards|boards\/\w+\/trash)/.test(key));
       touched.clear();
     });
+}
+
+/** 저장이 끝나지 않았는데 창을 닫으려 하면 한 번 묻는다. */
+export function guardUnload(): () => void {
+  const onUnload = (event: BeforeUnloadEvent) => {
+    if (pending > 0) event.preventDefault();
+  };
+  window.addEventListener("beforeunload", onUnload);
+  return () => window.removeEventListener("beforeunload", onUnload);
 }
 
 export function subscribe(): () => void {

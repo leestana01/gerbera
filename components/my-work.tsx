@@ -6,6 +6,7 @@ import { useState } from "react";
 import { mutate } from "swr";
 import { MY, uid, useMyCards } from "@/lib/client/data";
 import { dayLabel, today } from "@/lib/client/date";
+import { toast } from "@/lib/client/toast";
 import type { MyCard, Status } from "@/lib/types";
 import { Header } from "./header";
 import { StatusGlyph } from "./icons";
@@ -59,7 +60,15 @@ function Row({ card }: { card: MyCard }) {
       (list) => list?.flatMap((c) => (c.id !== card.id ? [c] : status === "todo" || status === "doing" ? [{ ...c, status }] : [])),
       { revalidate: false },
     );
-    act({ type: "card.move", id: card.id, status, beforeId: null });
+    act({ type: "card.move", id: card.id, status, beforeId: null }).then((result) => {
+      // 끝낸 카드는 이 목록에서 바로 사라지므로, 잘못 눌렀을 때 돌아올 길을 둔다.
+      if (result.ok && status === "done") {
+        toast("작업 완료로 옮겼어요.", {
+          label: "되돌리기",
+          run: () => act({ type: "card.move", id: card.id, status: card.status, beforeId: null }),
+        });
+      }
+    });
   };
   return (
     <li className="flex items-start border-b border-line">

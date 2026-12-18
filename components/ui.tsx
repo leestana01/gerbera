@@ -4,7 +4,7 @@ import { Dialog as RDialog, DropdownMenu } from "radix-ui";
 import {
   useEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode,
 } from "react";
-import { useToast } from "@/lib/client/toast";
+import { dismissToast, useToast } from "@/lib/client/toast";
 import { STATUS_LABEL, STATUSES, type Status, type User } from "@/lib/types";
 import { Check, Close, StatusGlyph } from "./icons";
 
@@ -243,7 +243,7 @@ export function Dialog({
 }
 
 export function Confirm({
-  open, onClose, title, body, action, onConfirm,
+  open, onClose, title, body, action, onConfirm, typeToConfirm,
 }: {
   open: boolean;
   onClose: () => void;
@@ -251,16 +251,30 @@ export function Confirm({
   body: ReactNode;
   action: string;
   onConfirm: () => void;
+  /** 되돌릴 수 없고 영향이 큰 일은 이 글자를 그대로 적어야 실행된다. */
+  typeToConfirm?: string;
 }) {
+  const [typed, setTyped] = useState("");
+  const close = () => {
+    setTyped("");
+    onClose();
+  };
   return (
-    <Dialog open={open} onClose={onClose} title={title} className="max-w-sm">
+    <Dialog open={open} onClose={close} title={title} className="max-w-sm">
       <p className="px-5 text-soft">{body}</p>
+      {typeToConfirm && (
+        <label className="mx-5 mt-4 block text-soft">
+          확인을 위해 <span className="font-medium text-ink">{typeToConfirm}</span> 을(를) 적어 주세요
+          <input autoFocus autoComplete="off" value={typed} onChange={(e) => setTyped(e.target.value)} className="field text-ink" />
+        </label>
+      )}
       <div className="flex justify-end gap-1 p-4 pt-5">
-        <button className="btn text-soft hover:bg-hover" onClick={onClose}>취소</button>
+        <button className="btn text-soft hover:bg-hover" onClick={close}>취소</button>
         <button
+          disabled={typeToConfirm !== undefined && typed.trim() !== typeToConfirm.trim()}
           className="btn bg-gerbera text-paper hover:opacity-90"
           onClick={() => {
-            onClose();
+            close();
             onConfirm();
           }}
         >
@@ -276,7 +290,21 @@ export function Toaster() {
   return (
     <div aria-live="polite" className="pointer-events-none fixed inset-x-4 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-70 flex justify-center">
       {message && (
-        <p key={message.id} className="animate-rise rounded-lg bg-ink px-4 py-2.5 text-paper shadow-lg">{message.text}</p>
+        <p key={message.id} className="flex animate-rise items-center gap-4 rounded-lg bg-ink px-4 py-2.5 text-paper shadow-lg">
+          {message.text}
+          {message.action && (
+            <button
+              className="pointer-events-auto relative flex-none font-semibold underline underline-offset-4 after:absolute after:-inset-3"
+              onClick={() => {
+                const { run } = message.action!;
+                dismissToast();
+                run();
+              }}
+            >
+              {message.action.label}
+            </button>
+          )}
+        </p>
       )}
     </div>
   );

@@ -1,17 +1,23 @@
 import { useSyncExternalStore } from "react";
 
-let message: { id: number; text: string } | null = null;
+export type Toast = { id: number; text: string; action?: { label: string; run: () => void } };
+
+let message: Toast | null = null;
+let seq = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((listener) => listener());
 
-export function toast(text: string) {
-  message = { id: Date.now(), text };
+export function dismissToast() {
   clearTimeout(timer);
-  timer = setTimeout(() => {
-    message = null;
-    emit();
-  }, 4000);
+  message = null;
+  emit();
+}
+
+export function toast(text: string, action?: Toast["action"]) {
+  clearTimeout(timer);
+  message = { id: ++seq, text, action };
+  timer = setTimeout(dismissToast, action ? 8000 : 4000);
   emit();
 }
 

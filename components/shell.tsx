@@ -3,10 +3,11 @@
 import { usePathname } from "next/navigation";
 import { Dialog as RDialog } from "radix-ui";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { subscribe, useBootstrap } from "@/lib/client/data";
+import { guardUnload, subscribe, useBootstrap } from "@/lib/client/data";
 import type { Bootstrap } from "@/lib/types";
 import { AccountDialog } from "./account-dialog";
 import { Finder } from "./finder";
+import { Notices } from "./notices";
 import { SessionContext } from "./session";
 import { Sidebar } from "./sidebar";
 import { cx, Toaster } from "./ui";
@@ -18,6 +19,7 @@ export function Shell({ initial, children }: { initial: Bootstrap; children: Rea
   const [collapsed, setCollapsed] = useState(false);
   const [finding, setFinding] = useState(false);
   const [account, setAccount] = useState(false);
+  const [notices, setNotices] = useState(false);
   const session = useMemo(() => ({ ...data, openNav: () => setNavOpen(true) }), [data]);
 
   // 링크, 새 일정 만들기, 뒤로 가기 — 어떤 방식이든 화면이 바뀌면 메뉴를 닫는다.
@@ -29,10 +31,14 @@ export function Shell({ initial, children }: { initial: Bootstrap; children: Rea
 
   const signedOut = error?.status === 401;
   useEffect(() => {
-    if (signedOut) window.location.replace("/login");
+    if (signedOut) {
+      const here = window.location.pathname + window.location.search;
+      window.location.replace(here === "/" ? "/login" : `/login?next=${encodeURIComponent(here)}`);
+    }
   }, [signedOut]);
 
   useEffect(() => subscribe(), []);
+  useEffect(() => guardUnload(), []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -54,6 +60,10 @@ export function Shell({ initial, children }: { initial: Bootstrap; children: Rea
       onFind={() => {
         setNavOpen(false);
         setFinding(true);
+      }}
+      onNotices={() => {
+        setNavOpen(false);
+        setNotices(true);
       }}
       onAccount={() => {
         setNavOpen(false);
@@ -81,6 +91,7 @@ export function Shell({ initial, children }: { initial: Bootstrap; children: Rea
         <main className="flex min-w-0 flex-1 flex-col pt-[env(safe-area-inset-top)]">{children}</main>
       </div>
       <Finder open={finding} onClose={() => setFinding(false)} />
+      <Notices open={notices} onClose={() => setNotices(false)} />
       <AccountDialog open={account} onClose={() => setAccount(false)} />
       <Toaster />
     </SessionContext>

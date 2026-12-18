@@ -11,7 +11,7 @@ export const metadata: Metadata = { title: "초대" };
 async function Invite({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
   const user = await currentUser();
-  const invite = peekInvite(getDb(), token);
+  const invite = await peekInvite(await getDb(), token);
   if (!invite) {
     return (
       <>

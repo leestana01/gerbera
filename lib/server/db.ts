@@ -31,13 +31,13 @@ const UNREACHABLE = new Set([
 /** 요청이 잘못된 것이 아니라 DB 에 닿지 못한 경우. 다시 시도하면 될 수 있다. */
 export const isUnreachable = (error: unknown) => UNREACHABLE.has(codeOf(error) ?? "");
 
-/** 보드 하나를 읽는 데 쓰는 동시 조회 수보다 넉넉하게 미리 열어 둔다. */
-const WARM = 8;
+/** 쓸 연결을 모두 미리 열어 둔다. 요청이 새 연결을 기다리는 일이 없고, 몰리면 잠깐 줄을 선다. */
+const POOL_SIZE = 12;
 
 export async function openDb(config: mysql.PoolOptions): Promise<Database> {
   const pool = mysql.createPool({
     charset: "utf8mb4",
-    connectionLimit: 10,
+    connectionLimit: POOL_SIZE,
     // 이 DB 는 새 연결이 이따금 응답 없이 멈춘다. 오래 기다리느니 빨리 포기하고 다시 건다.
     connectTimeout: 2000,
     enableKeepAlive: true,
@@ -102,7 +102,7 @@ async function acquire(pool: Pool): Promise<PoolConnection> {
 
 /** 사용자의 요청이 새 연결을 기다리지 않도록 미리 열어 두고, 끊긴 연결은 걸러 낸다. */
 async function warm(pool: Pool) {
-  const opened = await Promise.allSettled(Array.from({ length: WARM }, () => acquire(pool)));
+  const opened = await Promise.allSettled(Array.from({ length: POOL_SIZE }, () => acquire(pool)));
   await Promise.all(opened.map(async (result) => {
     if (result.status === "rejected") return;
     await result.value.ping().then(() => result.value.release(), () => result.value.destroy());

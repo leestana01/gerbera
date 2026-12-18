@@ -1,26 +1,167 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: light dark;
+  --paper: light-dark(#ffffff, #161415);
+  --side: light-dark(#faf9f9, #1b191a);
+  --raised: light-dark(#ffffff, #211f20);
+  --hover: light-dark(rgb(40 20 25 / 0.045), rgb(255 245 248 / 0.06));
+  --line: light-dark(#ebe8e9, #2c292a);
+  --ink: light-dark(#1d1a1b, #ece9ea);
+  --soft: light-dark(#6b6567, #a39d9f);
+  --faint: light-dark(#8a8486, #807a7c);
+  --gerbera: light-dark(#d4234f, #ff6f8d);
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
+  --color-paper: var(--paper);
+  --color-side: var(--side);
+  --color-raised: var(--raised);
+  --color-hover: var(--hover);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-soft: var(--soft);
+  --color-faint: var(--faint);
+  --color-gerbera: var(--gerbera);
+  --font-sans: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo",
+    "Segoe UI", sans-serif;
+  --animate-fade: fade 120ms ease-out;
+  --animate-rise: rise 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --animate-slide: slide 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+  @keyframes fade {
+    from { opacity: 0; }
+  }
+  @keyframes rise {
+    from { opacity: 0; translate: 0 4px; }
+  }
+  @keyframes slide {
+    from { opacity: 0; translate: 16px 0; }
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+/* 마우스가 없는 기기에서는 hover 로 숨긴 동작이 항상 보여야 한다. */
+@custom-variant touch (@media (hover: none));
+
+@layer base {
+  html {
+    height: 100%;
+    background: var(--paper);
+    color: var(--ink);
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    height: 100%;
+    font-size: 14px;
+    line-height: 1.5;
+    letter-spacing: -0.006em;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+    overscroll-behavior: none;
+  }
+  button,
+  [role="menuitem"],
+  [role="menuitemcheckbox"],
+  [role="menuitemradio"] {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: default;
+    opacity: 0.45;
+  }
+  input,
+  textarea,
+  select {
+    /* iOS 는 16px 미만 입력창에 초점이 가면 화면을 확대한다. */
+    font-size: max(1em, var(--input-min, 0px));
+  }
+  @media (pointer: coarse) {
+    :root {
+      --input-min: 16px;
+    }
+  }
+  ::placeholder {
+    color: var(--faint);
+    opacity: 1;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 1px;
+  }
+  input:focus-visible,
+  textarea:focus-visible,
+  [role="menu"]:focus-visible,
+  [role="dialog"]:focus-visible,
+  [role^="menuitem"]:focus-visible {
+    outline: none;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--gerbera) 22%, transparent);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 1ms !important;
+      transition-duration: 1ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@utility field {
+  width: 100%;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  padding: 0.5rem 0;
+  &:focus {
+    border-color: var(--ink);
+  }
+}
+
+@utility btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  height: 2.25rem;
+  padding: 0 0.875rem;
+  border-radius: 0.5rem;
+  font-weight: 500;
+  white-space: nowrap;
+  @media (pointer: coarse) {
+    height: 2.75rem;
+  }
+}
+
+/* 보이는 크기는 작게, 손가락이 닿는 영역은 넉넉하게. */
+@utility icon-btn {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 0.375rem;
+  color: var(--soft);
+  &:hover,
+  &[data-state="open"] {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  @media (pointer: coarse) {
+    width: 2.25rem;
+    height: 2.25rem;
+    &::after {
+      content: "";
+      position: absolute;
+      inset: -4px;
+    }
+  }
+}
+
+@utility scroll-quiet {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
 }

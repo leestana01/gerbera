@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+
+  image:
+    if: github.event_name == 'push'
+    needs: check
+    # 클러스터 노드가 arm64 이므로 에뮬레이션 없이 같은 아키텍처에서 빌드한다.
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TARGET: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          provenance: false
+          tags: ghcr.io/${{ github.repository }}:${{ env.TARGET }}-${{ github.run_number }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # GITOPS_DEPLOY_KEY(gitops 저장소의 쓰기 가능한 deploy key)가 있을 때만 태그를 자동으로 올린다.
+      - name: Update gitops
+        env:
+          DEPLOY_KEY: ${{ secrets.GITOPS_DEPLOY_KEY }}
+          TAG: ${{ env.TARGET }}-${{ github.run_number }}
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::notice::GITOPS_DEPLOY_KEY 가 없어 배포를 건너뜁니다. gitops 에서 태그를 $TAG 로 바꿔 주세요."
+            exit 0
+          fi
+          install -m 600 /dev/null "$RUNNER_TEMP/key" && printf '%s\n' "$DEPLOY_KEY" > "$RUNNER_TEMP/key"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          git clone --depth 1 "git@github.com:${GITHUB_REPOSITORY_OWNER}/gitops.git" "$RUNNER_TEMP/gitops"
+          cd "$RUNNER_TEMP/gitops"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            sed -i -E "s/(newTag: ).*/\1$TAG/" "apps/gerbera/overlays/$TARGET/kustomization.yaml"
+            git diff --quiet && exit 0
+            git commit -am "update gerbera to $TAG"
+            git push && exit 0
+            git fetch --depth 1 origin main && git reset --hard origin/main
+          done
+          exit 1

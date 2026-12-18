@@ -9,7 +9,8 @@ import {
 } from "../lib/server/auth.ts";
 import { openDb, sweep, type Database } from "../lib/server/db.ts";
 import {
-  acceptInvite, bootstrap, deleteAccount, execute, getBoard, getNotices, getTimeline, getTrash, myCards, readNotices, roleOf, search,
+  answerInvitation, bootstrap, deleteAccount, execute, getBoard, getNotices, getShare, getTimeline, getTrash, inviteByEmail, markInviteMail,
+  myCards, peekInvite, readNotices, redeemInvite, requestAccess, roleOf, search,
 } from "../lib/server/store.ts";
 import type { Board, User } from "../lib/types.ts";
 
@@ -23,6 +24,14 @@ const make = async (name: string) => {
   await db.run("INSERT INTO users VALUES (?, ?, ?, 'x.x', 0)", user.id, user.email, name);
   return user;
 };
+const linkOf = async (manager: User, scheduleId: string, mode: "open" | "approve" = "open") => {
+  await execute(db, manager.id, { type: "link.set", scheduleId, mode });
+  return (await getShare(db, manager.id, scheduleId)).link!.token;
+};
+const joinByLink = async (manager: User, user: User, scheduleId: string) =>
+  redeemInvite(db, user, await linkOf(manager, scheduleId));
+const invite = async (email: string, role: "manager" | "member" = "member", by = boss, scheduleId = root) =>
+  (await inviteByEmail(db, by, scheduleId, [email], role, () => true)).results[0];
 /** 서버에 반영하고, 같은 op 를 낙관적으로 적용한 결과가 서버 상태와 일치하는지도 매번 확인한다. */
 async function act(user: User, op: Op, board?: string) {
   opSchema.parse(op);
@@ -55,8 +64,7 @@ beforeEach(async () => {
   outsider = await make("outsider");
   root = uid();
   await execute(db, boss.id, { type: "schedule.create", id: root, parentId: null, name: "출시" });
-  const { data } = await execute(db, boss.id, { type: "invite.create", scheduleId: root });
-  await acceptInvite(db, staff.id, (data as { token: string }).token);
+  await joinByLink(boss, staff, root);
 });
 
 async function cardWithItem() {
@@ -109,7 +117,7 @@ test("외부인은 존재 여부조차 알 수 없다", async () => {
     { type: "schedule.create", id: uid(), parentId: root, name: "x" },
     { type: "schedule.rename", id: root, name: "x" },
     { type: "schedule.delete", id: root },
-    { type: "invite.create", scheduleId: root },
+    { type: "link.set", scheduleId: root, mode: "open" },
     { type: "member.remove", scheduleId: root, userId: staff.id },
   ];
   for (const op of ops) await assert.rejects(execute(db, outsider.id, op), { status: 404 }, op.type);
@@ -124,7 +132,7 @@ test("멤버는 일정 설정을 바꿀 수 없다", async () => {
     { type: "schedule.move", id: root, parentId: null },
     { type: "member.role", scheduleId: root, userId: staff.id, role: "manager" },
     { type: "member.remove", scheduleId: root, userId: boss.id },
-    { type: "invite.create", scheduleId: root },
+    { type: "link.set", scheduleId: root, mode: "open" },
   ];
   for (const op of ops) await assert.rejects(execute(db, staff.id, op), { status: 403 }, op.type);
 });
@@ -197,8 +205,7 @@ test("권한은 하위 일정으로 상속되고 상위로는 새지 않는다",
   assert.equal(await roleOf(db, staff.id, child), "manager");
   assert.equal(await roleOf(db, staff.id, root), "member");
   assert.equal(await roleOf(db, boss.id, child), "manager");
-  const { data } = await execute(db, staff.id, { type: "invite.create", scheduleId: child });
-  await acceptInvite(db, outsider.id, (data as { token: string }).token);
+  await joinByLink(staff, outsider, child);
   assert.equal(await roleOf(db, outsider.id, root), null);
   assert.deepEqual((await bootstrap(db, outsider)).schedules.map((s) => [s.id, s.parentId]), [[child, null]]);
 });
@@ -441,4 +448,182 @@ test("탈퇴하면 혼자 쓰던 일정은 사라지고, 함께 쓰던 기록은
   assert.equal(await db.get("SELECT 1 AS x FROM schedules WHERE id = ?", solo), undefined);
   assert.deepEqual((await card(id)).assignees, []);
   assert.equal((await getTimeline(db, boss.id, id)).at(-1)?.userName, null);
+});
+
+/* ── 공유와 초대 ────────────────────────────────────────────────────── */
+
+const rejects = (status: number) => (error: unknown) => (error as { status?: number }).status === status;
+
+test("초대와 공유 설정은 관리자만 할 수 있다", async () => {
+  await assert.rejects(invite("new@example.com", "member", staff), rejects(403));
+  await assert.rejects(getShare(db, staff.id, root), rejects(403));
+  await assert.rejects(invite("new@example.com", "member", outsider), rejects(404));
+  for (const op of [
+    { type: "link.set", scheduleId: root, mode: "open" }, { type: "link.reset", scheduleId: root },
+    { type: "request.approve", scheduleId: root, userId: outsider.id }, { type: "request.deny", scheduleId: root, userId: outsider.id },
+    { type: "invite.cancel", scheduleId: root, id: uid() },
+  ] as Op[]) await assert.rejects(execute(db, staff.id, op), rejects(403), op.type);
+});
+
+test("가입하지 않은 사람: 초대 → 가입 → 앱 안에서 수락", async () => {
+  const sent = await invite("new@example.com");
+  assert.equal(sent.status, "invited");
+  assert.equal((await peekInvite(db, sent.token!))!.kind, "email");
+  const user = await make("new");
+  const [waiting] = (await bootstrap(db, user)).invitations;
+  assert.deepEqual([waiting.scheduleName, waiting.inviterName, waiting.role], ["출시", "boss", "member"]);
+  await answerInvitation(db, user, waiting.id, true);
+  assert.equal(await roleOf(db, user.id, root), "member");
+  assert.equal((await bootstrap(db, user)).invitations.length, 0);
+  assert.equal((await getShare(db, boss.id, root)).invites.length, 0);
+  assert.equal((await getNotices(db, boss.id))[0].kind, "joined");
+  await assert.rejects(redeemInvite(db, user, sent.token!), rejects(410));
+});
+
+test("함께 일한 적 없는 가입자는 바로 추가되지 않고, 가입 여부도 드러나지 않는다", async () => {
+  const known = await invite(outsider.email);
+  const unknown = await invite("ghost@example.com");
+  assert.equal(known.status, unknown.status);
+  assert.equal(await roleOf(db, outsider.id, root), null);
+  const shape = (await getShare(db, boss.id, root)).invites.map((i) => Object.keys(i).sort().join());
+  assert.equal(shape[0], shape[1]);
+  assert.ok(!(await getShare(db, boss.id, root)).people.some((p) => p.id === outsider.id));
+});
+
+test("다른 일정에서 함께하는 사람은 바로 추가되고 알림을 받는다", async () => {
+  const other = uid();
+  await execute(db, boss.id, { type: "schedule.create", id: other, parentId: null, name: "다른 일정" });
+  assert.deepEqual((await getShare(db, boss.id, other)).people.map((p) => p.id), [staff.id]);
+  assert.equal((await invite(staff.email, "manager", boss, other)).status, "added");
+  assert.equal(await roleOf(db, staff.id, other), "manager");
+  const [notice] = await getNotices(db, staff.id);
+  assert.deepEqual([notice.kind, notice.cardId, notice.scheduleId, notice.gone], ["added", null, other, false]);
+});
+
+test("이미 멤버이면 초대하지 않고, 더 높은 권한이면 올린다", async () => {
+  assert.equal((await invite(staff.email)).status, "already");
+  assert.equal((await invite(boss.email)).status, "already");
+  assert.equal((await invite(staff.email, "manager")).status, "added");
+  assert.equal(await roleOf(db, staff.id, root), "manager");
+  assert.equal((await invite(staff.email)).status, "already");
+  assert.equal(await roleOf(db, staff.id, root), "manager");
+});
+
+test("다시 초대하면 한 건만 남고 예전 메일의 링크는 쓸 수 없다", async () => {
+  const first = await invite(outsider.email);
+  await markInviteMail(db, first.inviteId!, "failed");
+  assert.equal((await getShare(db, boss.id, root)).invites[0].mail, "failed");
+  const second = await invite(outsider.email, "manager");
+  assert.equal((await getShare(db, boss.id, root)).invites.length, 1);
+  await assert.rejects(redeemInvite(db, outsider, first.token!), rejects(410));
+  assert.equal((await redeemInvite(db, outsider, second.token!)).joined, true);
+  assert.equal(await roleOf(db, outsider.id, root), "manager");
+});
+
+test("취소·만료·거절된 초대로는 들어올 수 없다", async () => {
+  const canceled = await invite(outsider.email);
+  await execute(db, boss.id, { type: "invite.cancel", scheduleId: root, id: canceled.inviteId! });
+  await assert.rejects(redeemInvite(db, outsider, canceled.token!), rejects(410));
+
+  const expired = await invite(outsider.email);
+  await db.run("UPDATE email_invites SET expires_at = 1 WHERE id = ?", expired.inviteId!);
+  await assert.rejects(redeemInvite(db, outsider, expired.token!), rejects(410));
+  await assert.rejects(answerInvitation(db, outsider, expired.inviteId!, true), rejects(410));
+  assert.equal((await bootstrap(db, outsider)).invitations.length, 0);
+  assert.equal((await getShare(db, boss.id, root)).invites[0].expired, true);
+
+  const declined = await invite(outsider.email);
+  await answerInvitation(db, outsider, declined.inviteId!, false);
+  assert.equal((await getNotices(db, boss.id))[0].kind, "declined");
+  await assert.rejects(redeemInvite(db, outsider, declined.token!), rejects(410));
+  assert.equal(await roleOf(db, outsider.id, root), null);
+});
+
+test("남에게 온 초대 메일로는 바로 들어올 수 없고 승인을 거친다", async () => {
+  const sent = await invite("ceo@example.com", "manager");
+  const result = await redeemInvite(db, outsider, sent.token!);
+  assert.deepEqual([result.joined, result.managers.map((m) => m.id)], [false, [boss.id]]);
+  assert.equal(await roleOf(db, outsider.id, root), null);
+  await assert.rejects(answerInvitation(db, outsider, sent.inviteId!, true), rejects(410));
+  // 원래 받은 사람의 초대는 그대로 남아 있다.
+  assert.equal((await getShare(db, boss.id, root)).invites.length, 1);
+  await execute(db, boss.id, { type: "request.approve", scheduleId: root, userId: outsider.id });
+  assert.equal(await roleOf(db, outsider.id, root), "member"); // 초대의 관리자 권한을 물려받지 않는다.
+});
+
+test("승인이 필요한 링크: 요청 → 거절 → 재요청은 조용히 → 승인", async () => {
+  const token = await linkOf(boss, root, "approve");
+  assert.equal((await redeemInvite(db, outsider, token)).managers.length, 1);
+  assert.equal((await redeemInvite(db, outsider, token)).managers.length, 0); // 두 번 눌러도 메일은 한 번
+  assert.equal((await getBoard(db, boss.id, root)).requests, 1);
+  assert.equal((await getBoard(db, staff.id, root)).requests, 0);
+  assert.equal((await getNotices(db, staff.id)).length, 0);
+  await execute(db, boss.id, { type: "request.deny", scheduleId: root, userId: outsider.id });
+  assert.equal((await redeemInvite(db, outsider, token)).managers.length, 0);
+  assert.equal((await getBoard(db, boss.id, root)).requests, 0);
+  await assert.rejects(execute(db, boss.id, { type: "request.approve", scheduleId: root, userId: outsider.id }), rejects(409));
+  await db.run("UPDATE join_requests SET denied_at = 1");
+  await sweep(db);
+  assert.equal((await redeemInvite(db, outsider, token)).managers.length, 1);
+  const { welcomed } = await execute(db, boss.id, { type: "request.approve", scheduleId: root, userId: outsider.id });
+  assert.equal(welcomed?.id, outsider.id);
+  assert.equal((await getNotices(db, outsider.id))[0].kind, "join_approved");
+  // 다른 관리자가 뒤늦게 눌러도 오류가 아니다.
+  await execute(db, boss.id, { type: "request.approve", scheduleId: root, userId: outsider.id });
+});
+
+test("링크를 끄거나 바꾸면 예전 링크는 바로 막힌다", async () => {
+  const first = await linkOf(boss, root);
+  await execute(db, boss.id, { type: "link.reset", scheduleId: root });
+  await assert.rejects(redeemInvite(db, outsider, first), rejects(410));
+  const second = await linkOf(boss, root, "approve");
+  assert.equal((await redeemInvite(db, outsider, second)).joined, false); // 같은 링크라도 설정이 바뀌면 즉시 따른다.
+  assert.equal(await linkOf(boss, root, "open"), second);
+  await execute(db, boss.id, { type: "link.set", scheduleId: root, mode: "off" });
+  await assert.rejects(redeemInvite(db, outsider, second), rejects(410));
+});
+
+test("주소만 아는 사람의 요청은 일정이 있는지 알려 주지 않는다", async () => {
+  const real = await requestAccess(db, outsider, root);
+  const fake = await requestAccess(db, outsider, uid());
+  assert.equal(real.joined, fake.joined);
+  assert.equal(real.managers.length, 1);
+  assert.equal((await requestAccess(db, staff, root)).joined, true);
+});
+
+test("내보내거나 권한을 내린 관리자가 보낸 초대는 함께 사라진다", async () => {
+  await execute(db, boss.id, { type: "member.role", scheduleId: root, userId: staff.id, role: "manager" });
+  const sent = await invite(outsider.email, "manager", staff);
+  await execute(db, boss.id, { type: "member.role", scheduleId: root, userId: staff.id, role: "member" });
+  await assert.rejects(redeemInvite(db, outsider, sent.token!), rejects(410));
+  await execute(db, boss.id, { type: "member.role", scheduleId: root, userId: staff.id, role: "manager" });
+  const again = await invite(outsider.email, "manager", staff);
+  await execute(db, boss.id, { type: "member.remove", scheduleId: root, userId: staff.id });
+  await assert.rejects(redeemInvite(db, outsider, again.token!), rejects(410));
+});
+
+test("상위 일정에서 함께하면 하위 초대는 필요 없고, 하위만 초대하면 상위는 보이지 않는다", async () => {
+  const child = uid();
+  await execute(db, boss.id, { type: "schedule.create", id: child, parentId: root, name: "하위" });
+  assert.equal((await invite(staff.email, "member", boss, child)).status, "already");
+  const sent = await invite(outsider.email, "member", boss, child);
+  await redeemInvite(db, outsider, sent.token!);
+  assert.deepEqual((await bootstrap(db, outsider)).schedules.map((s) => [s.id, s.parentId]), [[child, null]]);
+  assert.equal(await roleOf(db, outsider.id, root), null);
+});
+
+test("일정을 지우면 초대·요청·알림도 사라지고, 동시에 수락해도 한 번만 들어온다", async () => {
+  const sent = await invite(outsider.email);
+  const both = await Promise.allSettled([redeemInvite(db, outsider, sent.token!), redeemInvite(db, outsider, sent.token!)]);
+  assert.ok(both.some((r) => r.status === "fulfilled"));
+  assert.equal((await getBoard(db, boss.id, root)).members.filter((m) => m.id === outsider.id).length, 1);
+  const late = await invite("late@example.com");
+  await execute(db, boss.id, { type: "schedule.delete", id: root });
+  await assert.rejects(redeemInvite(db, staff, late.token!), rejects(410));
+  assert.equal((await getNotices(db, boss.id)).length, 0);
+});
+
+test("한도를 넘은 주소는 건너뛰고 나머지는 초대한다", async () => {
+  const { results } = await inviteByEmail(db, boss, root, ["a@example.com", "b@example.com", "a@example.com"], "member", (e) => e !== "a@example.com");
+  assert.deepEqual(results.map((r) => r.status), ["limited", "invited"]);
 });

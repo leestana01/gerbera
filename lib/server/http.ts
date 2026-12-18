@@ -1,6 +1,7 @@
 import "server-only";
 import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
+import { isUnreachable } from "./db.ts";
 import { AppError } from "./store.ts";
 
 type Handler<C> = (request: Request, context: C) => Promise<Response>;
@@ -18,6 +19,8 @@ export function route<C>(handler: Handler<C>): Handler<C> {
         return Response.json({ error: "입력값을 확인해 주세요." }, { status: 400 });
       }
       console.error(error);
+      // 화면은 503 을 잠깐의 끊김으로 보고 다시 보낸다.
+      if (isUnreachable(error)) return Response.json({ error: "연결이 잠시 불안정해요. 잠시 후 다시 해 주세요." }, { status: 503 });
       return Response.json({ error: "문제가 생겼어요. 잠시 후 다시 해 주세요." }, { status: 500 });
     }
   };

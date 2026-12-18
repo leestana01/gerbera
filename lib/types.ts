@@ -21,7 +21,10 @@ export type ScheduleNode = {
   mine: number;
 };
 
-export type Bootstrap = { user: User; schedules: ScheduleNode[]; unread: number };
+/** 나에게 온, 아직 답하지 않은 초대 */
+export type Invitation = { id: string; scheduleName: string; inviterName: string | null; role: Role };
+
+export type Bootstrap = { user: User; schedules: ScheduleNode[]; unread: number; invitations: Invitation[] };
 
 export type Member = User & {
   role: Role;
@@ -56,6 +59,8 @@ export type Board = {
   parentId: string | null;
   role: Role;
   members: Member[];
+  /** 승인을 기다리는 참여 요청 수. 관리자에게만 보인다. */
+  requests: number;
   cards: Card[];
 };
 
@@ -70,7 +75,22 @@ export type MyCard = {
   done: number;
 };
 
-export type InviteInfo = { token: string; expiresAt: number } | null;
+/** 링크로 들어온 사람을 어떻게 할지. approve: 관리자 승인 후 참여, open: 바로 참여 */
+export type LinkMode = "approve" | "open";
+
+export type PendingInvite = { id: string; email: string; role: Role; expired: boolean; mail: "sending" | "sent" | "failed" };
+
+/** 공유 창에서 관리자만 보는 정보 */
+export type ShareInfo = {
+  link: { token: string; mode: LinkMode } | null;
+  invites: PendingInvite[];
+  requests: User[];
+  /** 다른 일정에서 이미 함께하고 있어 바로 추가할 수 있는 사람 */
+  people: User[];
+};
+
+/** added: 바로 추가됨, invited: 초대 메일을 보내고 수락을 기다림, already: 이미 멤버, limited: 너무 자주 보냄 */
+export type InviteOutcome = { email: string; status: "added" | "invited" | "already" | "limited" };
 
 export type SearchHit = Pick<MyCard, "id" | "title" | "status" | "scheduleId" | "scheduleName">;
 
@@ -86,11 +106,14 @@ export type Activity = {
 
 export type Notice = {
   id: number;
-  kind: "assigned" | "comment" | "delete_requested" | "restored" | "deleted";
+  kind:
+    | "assigned" | "comment" | "delete_requested" | "restored" | "deleted"
+    | "added" | "joined" | "declined" | "join_requested" | "join_approved";
   text: string | null;
   actorName: string | null;
-  cardId: string;
-  cardTitle: string;
+  /** 일정에 대한 알림이면 null */
+  cardId: string | null;
+  cardTitle: string | null;
   scheduleId: string;
   scheduleName: string;
   /** 카드가 지워졌으면 열 수 없다. */

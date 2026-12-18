@@ -13,8 +13,12 @@ export const opSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("schedule.delete"), id }),
   z.object({ type: z.literal("member.role"), scheduleId: id, userId: id, role: z.enum(["manager", "member"]) }),
   z.object({ type: z.literal("member.remove"), scheduleId: id, userId: id }),
-  z.object({ type: z.literal("invite.create"), scheduleId: id }),
-  z.object({ type: z.literal("invite.revoke"), scheduleId: id }),
+  z.object({ type: z.literal("link.set"), scheduleId: id, mode: z.enum(["off", "approve", "open"]) }),
+  /** 이미 퍼진 링크를 못 쓰게 하고 새 링크로 바꾼다. */
+  z.object({ type: z.literal("link.reset"), scheduleId: id }),
+  z.object({ type: z.literal("invite.cancel"), scheduleId: id, id }),
+  z.object({ type: z.literal("request.approve"), scheduleId: id, userId: id }),
+  z.object({ type: z.literal("request.deny"), scheduleId: id, userId: id }),
 
   z.object({ type: z.literal("card.create"), id, scheduleId: id, title }),
   z.object({

@@ -251,6 +251,15 @@ export const destroySession = (db: Db, token: string) => db.run("DELETE FROM ses
 /* 파드가 하나뿐이므로 시도 횟수는 메모리에 둔다. */
 const attempts = new Map<string, { count: number; resetAt: number }>();
 
+export function withinLimit(key: string, limit: number, windowMs: number): boolean {
+  try {
+    rateLimit(key, limit, windowMs);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function rateLimit(key: string, limit: number, windowMs: number) {
   const now = Date.now();
   if (attempts.size > 10_000) for (const [k, v] of attempts) if (v.resetAt < now) attempts.delete(k);

@@ -1,8 +1,9 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { itemDoneAfterMove, restoreStatus, statusAfterToggle } from "../apply.ts";
 import type { Op } from "../ops.ts";
 import type {
-  Activity, Board, Bootstrap, Card, InviteInfo, Member, MyCard, Notice, Role, ScheduleNode, SearchHit, Status, TrashedCard, User,
+  Activity, Board, Bootstrap, Card, Invitation, InviteOutcome, LinkMode, Member, MyCard, Notice, PendingInvite, Role, ScheduleNode,
+  SearchHit, ShareInfo, Status, TrashedCard, User,
 } from "../types.ts";
 import type { Database, Db } from "./db.ts";
 
@@ -17,9 +18,14 @@ const notFound = () => new AppError(404, "찾을 수 없어요. 이미 삭제되
 const forbidden = () => new AppError(403, "일정 관리자만 할 수 있어요.");
 const inheritedOnly = () => new AppError(400, "상위 일정에서 물려받은 권한은 상위 일정에서 바꿀 수 있어요.");
 
-const INVITE_TTL = 7 * 24 * 60 * 60 * 1000;
+const DAY = 24 * 60 * 60 * 1000;
+export const INVITE_TTL = 14 * DAY;
+const MAX_PENDING = 200;
+/** 공유 링크는 관리자가 끌 때까지 유효하다. */
+const NEVER = Number.MAX_SAFE_INTEGER;
 const MAX_DEPTH = 8;
 
+const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const newId = () => randomBytes(10).toString("hex");
 const marks = (list: unknown[]) => list.map(() => "?").join(", ");
 
@@ -91,6 +97,10 @@ async function requireSomeManager(db: Db, scheduleId: string) {
     throw new AppError(409, "일정에는 관리자가 한 명 이상 있어야 해요. 다른 사람을 먼저 관리자로 지정해 주세요.");
   }
 }
+
+/** 관리자가 아니게 된 사람이 보낸, 아직 수락되지 않은 초대를 거둔다. */
+const withdrawInvites = (db: Db, userId: string, scheduleIds: string[]) =>
+  db.run(`DELETE FROM email_invites WHERE invited_by = ? AND schedule_id IN (${marks(scheduleIds)})`, userId, ...scheduleIds);
 
 /** 권한 구조가 바뀐 뒤, 더 이상 접근할 수 없는 사람을 담당자에서 뺀다. */
 async function pruneAssignees(db: Db, scheduleId: string) {
@@ -177,12 +187,18 @@ export async function bootstrap(db: Db, user: User): Promise<Bootstrap> {
     user: { id: user.id, email: user.email, name: user.name },
     schedules: schedules.map((s) => ({ ...s, parentId: s.parentId && visible.has(s.parentId) ? s.parentId : null })),
     unread: unread!.n,
+    invitations: await db.all<Invitation>(
+      `SELECT i.id, s.name AS scheduleName, u.name AS inviterName, i.role
+       FROM email_invites i JOIN schedules s ON s.id = i.schedule_id LEFT JOIN users u ON u.id = i.invited_by
+       WHERE i.email = ? AND i.expires_at > ? ORDER BY i.created_at DESC`,
+      user.email, Date.now(),
+    ),
   };
 }
 
 export async function getBoard(db: Db, userId: string, scheduleId: string): Promise<Board> {
   const role = await requireMember(db, userId, scheduleId);
-  const [schedule, members, rows, assignees, lists, items] = await Promise.all([
+  const [schedule, members, rows, assignees, lists, items, requests] = await Promise.all([
     db.get<{ id: string; name: string; parentId: string | null }>(
       "SELECT id, name, parent_id AS parentId FROM schedules WHERE id = ?", scheduleId,
     ),
@@ -210,6 +226,9 @@ export async function getBoard(db: Db, userId: string, scheduleId: string): Prom
        WHERE c.schedule_id = ? AND i.deleted_at IS NULL ORDER BY i.position`,
       scheduleId,
     ),
+    role === "manager"
+      ? db.get<{ n: number }>("SELECT COUNT(*) AS n FROM join_requests WHERE schedule_id = ? AND denied_at IS NULL", scheduleId)
+      : undefined,
   ]);
   if (!schedule) throw notFound();
 
@@ -228,7 +247,7 @@ export async function getBoard(db: Db, userId: string, scheduleId: string): Prom
     const cardId = i.cardId && byCard.has(i.cardId) ? i.cardId : null;
     byList.get(i.listId)?.items.push({ id: i.id, title: i.title, done: i.done === 1, cardId });
   }
-  return { ...schedule, role, members, cards };
+  return { ...schedule, role, members, requests: requests?.n ?? 0, cards };
 }
 
 export function myCards(db: Db, userId: string): Promise<MyCard[]> {
@@ -279,9 +298,10 @@ export async function getTrash(db: Db, userId: string, scheduleId: string): Prom
 export async function getNotices(db: Db, userId: string): Promise<Notice[]> {
   const rows = await db.all<Omit<Notice, "gone" | "unread"> & { gone: number; unread: number }>(
     `SELECT n.id, n.kind, n.text, u.name AS actorName, c.id AS cardId, c.title AS cardTitle,
-       s.id AS scheduleId, s.name AS scheduleName, c.deleted_at IS NOT NULL AS gone,
+       s.id AS scheduleId, s.name AS scheduleName, (c.id IS NOT NULL AND c.deleted_at IS NOT NULL) AS gone,
        n.created_at AS createdAt, n.read_at IS NULL AS unread
-     FROM notifications n JOIN cards c ON c.id = n.card_id JOIN schedules s ON s.id = c.schedule_id
+     FROM notifications n LEFT JOIN cards c ON c.id = n.card_id
+     JOIN schedules s ON s.id = COALESCE(n.schedule_id, c.schedule_id)
      LEFT JOIN users u ON u.id = n.actor_id
      WHERE n.user_id = ? ORDER BY n.id DESC LIMIT 50`,
     userId,
@@ -293,34 +313,216 @@ export async function getNotices(db: Db, userId: string): Promise<Notice[]> {
 export const readNotices = (db: Db, userId: string, upTo: number) =>
   db.run("UPDATE notifications SET read_at = ? WHERE user_id = ? AND id <= ? AND read_at IS NULL", Date.now(), userId, upTo);
 
-export async function getInvite(db: Db, userId: string, scheduleId: string): Promise<InviteInfo> {
-  await requireManager(db, userId, scheduleId);
-  return (
-    (await db.get<NonNullable<InviteInfo>>(
-      "SELECT token, expires_at AS expiresAt FROM invites WHERE schedule_id = ? AND expires_at > ?", scheduleId, Date.now(),
-    )) ?? null
+/* ── 공유 ─────────────────────────────────────────────────────────────
+ * 들어오는 길은 세 가지이고, 모두 관리자의 결정을 거친다.
+ *  1. 이메일 초대: 관리자가 주소를 지정한다. 이미 함께 일하는 사람은 바로 추가되고,
+ *     그 밖의 사람은 가입 여부와 상관없이 '초대됨' 이 된다 (가입 여부를 알려 주지 않기 위해).
+ *  2. 공유 링크: 관리자가 켠 동안만. 기본은 승인 후 참여.
+ *  3. 참여 요청: 권한이 없는 사람이 요청하고 관리자가 승인한다. */
+
+/** 어떤 일정에서든 이미 함께하고 있는 사람들 */
+const colleaguesOf = (db: Db, userId: string) =>
+  db.all<User>(
+    `${VISIBLE}, up AS (
+       SELECT id FROM mine
+       UNION SELECT s.parent_id FROM schedules s JOIN up ON s.id = up.id WHERE s.parent_id IS NOT NULL
+     )
+     SELECT DISTINCT u.id, u.email, u.name FROM members m JOIN users u ON u.id = m.user_id
+     WHERE m.schedule_id IN (SELECT id FROM up) AND u.id != ? ORDER BY u.name`,
+    userId, userId,
   );
+
+export async function getShare(db: Db, userId: string, scheduleId: string): Promise<ShareInfo> {
+  await requireManager(db, userId, scheduleId);
+  const now = Date.now();
+  const [link, invites, requests, people, members] = await Promise.all([
+    db.get<NonNullable<ShareInfo["link"]>>("SELECT token, mode FROM invites WHERE schedule_id = ? AND expires_at > ?", scheduleId, now),
+    db.all<PendingInvite & { createdAt: number; expiresAt: number }>(
+      `SELECT id, email, role, mail, created_at AS createdAt, expires_at AS expiresAt
+       FROM email_invites WHERE schedule_id = ? ORDER BY created_at DESC`,
+      scheduleId,
+    ),
+    db.all<User>(
+      `SELECT u.id, u.email, u.name FROM join_requests r JOIN users u ON u.id = r.user_id
+       WHERE r.schedule_id = ? AND r.denied_at IS NULL ORDER BY r.created_at`,
+      scheduleId,
+    ),
+    colleaguesOf(db, userId),
+    membersOf(db, scheduleId),
+  ]);
+  const here = new Set(members.map((m) => m.id));
+  return {
+    link: link ?? null,
+    invites: invites.map(({ createdAt, expiresAt, ...i }) => ({
+      ...i,
+      expired: expiresAt <= now,
+      // 보내는 도중 서버가 바뀌면 결과가 남지 않는다. 오래 걸리면 실패로 본다.
+      mail: i.mail === "sending" && createdAt < now - 2 * 60_000 ? "failed" : i.mail,
+    })),
+    requests,
+    people: people.filter((p) => !here.has(p.id)),
+  };
 }
 
-export async function peekInvite(db: Db, token: string): Promise<{ scheduleId: string; name: string } | null> {
-  const row = await db.get<{ scheduleId: string; name: string }>(
-    `SELECT s.id AS scheduleId, s.name FROM invites i JOIN schedules s ON s.id = i.schedule_id
+/** 멤버로 넣거나, 더 높은 권한을 받았으면 올린다. 기다리던 초대와 요청은 정리한다. */
+async function join(db: Db, user: { id: string; email: string }, scheduleId: string, role: Role): Promise<boolean> {
+  const current = await roleOf(db, user.id, scheduleId);
+  const changes = !current || (role === "manager" && current !== "manager");
+  if (changes) {
+    await db.run(
+      "INSERT INTO members (schedule_id, user_id, role) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE role = VALUES(role)",
+      scheduleId, user.id, role,
+    );
+  }
+  await db.run("DELETE FROM join_requests WHERE schedule_id = ? AND user_id = ?", scheduleId, user.id);
+  await db.run("DELETE FROM email_invites WHERE schedule_id = ? AND email = ?", scheduleId, user.email);
+  return changes;
+}
+
+export type Outgoing = InviteOutcome & { inviteId?: string; token?: string };
+
+/** allow 는 이 주소로 지금 메일을 더 보내도 되는지 답한다. */
+export function inviteByEmail(
+  db: Database, me: User, scheduleId: string, emails: string[], role: Role, allow: (email: string) => boolean,
+): Promise<{ scheduleName: string; results: Outgoing[] }> {
+  return db.tx(async (t) => {
+    await lockTrees(t, [scheduleId]);
+    await requireManager(t, me.id, scheduleId);
+    const schedule = await t.get<{ name: string }>("SELECT name FROM schedules WHERE id = ?", scheduleId);
+    const colleagues = new Map((await colleaguesOf(t, me.id)).map((u) => [u.email.toLowerCase(), u]));
+    const members = new Map((await membersOf(t, scheduleId)).map((m) => [m.email.toLowerCase(), m]));
+    const pending = await t.get<{ n: number }>("SELECT COUNT(*) AS n FROM email_invites WHERE schedule_id = ?", scheduleId);
+    if (pending!.n + emails.length > MAX_PENDING) throw new AppError(400, "답을 기다리는 초대가 너무 많아요. 쓰지 않는 초대를 먼저 취소해 주세요.");
+
+    const results: Outgoing[] = [];
+    for (const email of new Set(emails)) {
+      const member = members.get(email);
+      if (member && (member.role === "manager" || role === "member")) {
+        results.push({ email, status: "already" });
+        continue;
+      }
+      if (!allow(email)) {
+        results.push({ email, status: "limited" });
+        continue;
+      }
+      const known = member ?? colleagues.get(email);
+      if (known) {
+        await join(t, known, scheduleId, role);
+        await notify(t, me.id, { id: null, scheduleId }, "added", [known.id]);
+        results.push({ email, status: "added" });
+        continue;
+      }
+      const token = randomBytes(24).toString("base64url");
+      const id = newId();
+      // 다시 초대하면 예전 메일의 링크 대신 새 링크만 쓸 수 있다.
+      await t.run("DELETE FROM email_invites WHERE schedule_id = ? AND email = ?", scheduleId, email);
+      await t.run(
+        `INSERT INTO email_invites (id, schedule_id, email, role, token_hash, invited_by, mail, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'sending', ?, ?)`,
+        id, scheduleId, email, role, sha(token), me.id, Date.now(), Date.now() + INVITE_TTL,
+      );
+      results.push({ email, status: "invited", inviteId: id, token });
+    }
+    return { scheduleName: schedule!.name, results };
+  });
+}
+
+export const markInviteMail = (db: Db, id: string, mail: "sent" | "failed") =>
+  db.run("UPDATE email_invites SET mail = ? WHERE id = ?", mail, id);
+
+export type InvitePeek = { scheduleId: string; name: string } & (
+  | { kind: "link"; mode: LinkMode }
+  | { kind: "email"; id: string; email: string; role: Role; inviterName: string | null; hasAccount: boolean }
+);
+
+export async function peekInvite(db: Db, token: string): Promise<InvitePeek | null> {
+  const link = await db.get<{ scheduleId: string; name: string; mode: LinkMode }>(
+    `SELECT s.id AS scheduleId, s.name, i.mode FROM invites i JOIN schedules s ON s.id = i.schedule_id
      WHERE i.token = ? AND i.expires_at > ?`,
     token, Date.now(),
   );
-  return row ?? null;
+  if (link) return { kind: "link", ...link };
+  const mail = await db.get<{
+    scheduleId: string; name: string; id: string; email: string; role: Role; inviterName: string | null; hasAccount: number;
+  }>(
+    `SELECT s.id AS scheduleId, s.name, i.id, i.email, i.role, u.name AS inviterName,
+       EXISTS (SELECT 1 FROM users x WHERE x.email = i.email) AS hasAccount
+     FROM email_invites i JOIN schedules s ON s.id = i.schedule_id LEFT JOIN users u ON u.id = i.invited_by
+     WHERE i.token_hash = ? AND i.expires_at > ?`,
+    sha(token), Date.now(),
+  );
+  return mail ? { ...mail, kind: "email", hasAccount: mail.hasAccount === 1 } : null;
 }
 
-export async function acceptInvite(db: Database, userId: string, token: string): Promise<string> {
-  const invite = await peekInvite(db, token);
-  if (!invite) throw new AppError(404, "만료되었거나 잘못된 초대 링크예요. 일정 관리자에게 새 링크를 요청해 주세요.");
-  await db.tx(async (t) => {
-    await lockTrees(t, [invite.scheduleId]);
-    if (await roleOf(t, userId, invite.scheduleId)) return;
-    await t.run("INSERT INTO members (schedule_id, user_id, role) VALUES (?, ?, 'member')", invite.scheduleId, userId);
+/** joined 가 false 면 관리자의 승인을 기다린다. managers 는 새 요청을 메일로 알릴 사람들. */
+export type JoinResult = { scheduleId: string; joined: boolean; managers: User[]; scheduleName: string };
+const invalidInvite = () => new AppError(410, "만료되었거나 취소된 초대예요. 일정 관리자에게 다시 요청해 주세요.");
+
+export function redeemInvite(db: Database, user: User, token: string): Promise<JoinResult> {
+  return db.tx(async (t) => {
+    const first = await peekInvite(t, token);
+    if (!first) throw invalidInvite();
+    await lockTrees(t, [first.scheduleId]);
+    const invite = await peekInvite(t, token); // 기다리는 동안 취소되거나 링크 설정이 바뀌었을 수 있다.
+    if (!invite) throw invalidInvite();
+    const mine = invite.kind === "email" && invite.email.toLowerCase() === user.email.toLowerCase();
+    if (mine) return accept(t, user, invite.id);
+    if (invite.kind === "link" && invite.mode === "open") {
+      await join(t, user, invite.scheduleId, "member");
+      return { scheduleId: invite.scheduleId, joined: true, managers: [], scheduleName: invite.name };
+    }
+    // 승인이 필요한 링크이거나, 다른 사람에게 온 초대 메일을 전달받은 경우
+    return askToJoin(t, user, invite.scheduleId);
   });
-  return invite.scheduleId;
 }
+
+async function accept(t: Db, user: User, inviteId: string): Promise<JoinResult> {
+  const invite = await t.get<{ scheduleId: string; name: string; role: Role; invitedBy: string | null }>(
+    `SELECT i.schedule_id AS scheduleId, s.name, i.role, i.invited_by AS invitedBy
+     FROM email_invites i JOIN schedules s ON s.id = i.schedule_id WHERE i.id = ? AND i.email = ? AND i.expires_at > ?`,
+    inviteId, user.email, Date.now(),
+  );
+  if (!invite) throw invalidInvite();
+  await join(t, user, invite.scheduleId, invite.role);
+  await notify(t, user.id, { id: null, scheduleId: invite.scheduleId }, "joined", [invite.invitedBy]);
+  return { scheduleId: invite.scheduleId, joined: true, managers: [], scheduleName: invite.name };
+}
+
+/** 앱 안에서 초대에 답한다. */
+export function answerInvitation(db: Database, user: User, inviteId: string, yes: boolean): Promise<{ scheduleId: string }> {
+  return db.tx(async (t) => {
+    const invite = await t.get<{ scheduleId: string; invitedBy: string | null }>(
+      "SELECT schedule_id AS scheduleId, invited_by AS invitedBy FROM email_invites WHERE id = ? AND email = ?", inviteId, user.email,
+    );
+    if (!invite) throw invalidInvite();
+    await lockTrees(t, [invite.scheduleId]);
+    if (yes) return accept(t, user, inviteId);
+    if (await t.run("DELETE FROM email_invites WHERE id = ?", inviteId)) {
+      await notify(t, user.id, { id: null, scheduleId: invite.scheduleId }, "declined", [invite.invitedBy]);
+    }
+    return { scheduleId: invite.scheduleId };
+  });
+}
+
+async function askToJoin(t: Db, user: User, scheduleId: string): Promise<JoinResult> {
+  const schedule = await t.get<{ name: string }>("SELECT name FROM schedules WHERE id = ?", scheduleId);
+  const waiting = { scheduleId, joined: false, managers: [], scheduleName: schedule?.name ?? "" };
+  if (!schedule) return waiting;
+  if (await roleOf(t, user.id, scheduleId)) return { ...waiting, joined: true };
+  // 거절된 뒤 7일 동안은 다시 요청해도 관리자를 귀찮게 하지 않는다 (sweep 참고).
+  if (await t.get("SELECT 1 AS x FROM join_requests WHERE schedule_id = ? AND user_id = ?", scheduleId, user.id)) return waiting;
+  await t.run("INSERT INTO join_requests (schedule_id, user_id, created_at) VALUES (?, ?, ?)", scheduleId, user.id, Date.now());
+  const managers = (await membersOf(t, scheduleId)).filter((m) => m.role === "manager");
+  await notify(t, user.id, { id: null, scheduleId }, "join_requested", managers.map((m) => m.id));
+  return { ...waiting, managers };
+}
+
+/** 주소만 아는 사람의 요청. 일정이 없어도 같은 답을 해서 존재 여부를 알려 주지 않는다. */
+export const requestAccess = (db: Database, user: User, scheduleId: string): Promise<JoinResult> =>
+  db.tx(async (t) => {
+    await lockTrees(t, [scheduleId]);
+    return askToJoin(t, user, scheduleId);
+  });
 
 /** 이 일정이 바뀌었을 때 알려야 하는 사람들 (하위 일정만 볼 수 있는 사람 포함). */
 export async function audienceOf(db: Db, scheduleId: string): Promise<string[]> {
@@ -411,14 +613,14 @@ async function log(db: Db, cardId: string, userId: string, kind: Activity["kind"
 }
 
 async function notify(
-  db: Db, me: string, card: { id: string; scheduleId: string }, kind: Notice["kind"], to: (string | null)[], text: string | null = null,
+  db: Db, me: string, card: { id: string | null; scheduleId: string }, kind: Notice["kind"], to: (string | null)[], text: string | null = null,
 ) {
   const reachable = new Set((await membersOf(db, card.scheduleId)).map((m) => m.id));
   for (const userId of new Set(to)) {
     if (!userId || userId === me || !reachable.has(userId)) continue;
     await db.run(
-      "INSERT INTO notifications (user_id, actor_id, card_id, kind, text, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-      userId, me, card.id, kind, text && [...text].slice(0, 200).join(""), Date.now(),
+      "INSERT INTO notifications (user_id, actor_id, card_id, schedule_id, kind, text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      userId, me, card.id, card.id ? null : card.scheduleId, kind, text && [...text].slice(0, 200).join(""), Date.now(),
     );
   }
 }
@@ -493,7 +695,8 @@ export type OpResult = {
   /** 변경을 알려야 하는 일정과 사람 */
   scheduleId: string;
   audience: string[];
-  data?: unknown;
+  /** 참여 요청이 승인되어 메일로 알릴 사람 */
+  welcomed?: User;
 };
 
 /** 모든 쓰기는 여기를 지난다. 권한 검사와 변경이 한 트랜잭션 안에서 일어난다. */
@@ -503,14 +706,14 @@ export function execute(db: Database, userId: string, op: Op): Promise<OpResult>
     // 삭제·이동·내보내기 이후에는 대상자를 구할 수 없으므로 전후를 합친다.
     const before: string[] = [];
     const note = async (id: string) => void before.push(...(await audienceOf(t, id)));
-    const { scheduleId, data } = await perform(t, userId, op, note);
-    return { scheduleId, data, audience: [...new Set([...before, ...(await audienceOf(t, scheduleId))])] };
+    const { scheduleId, welcomed } = await perform(t, userId, op, note);
+    return { scheduleId, welcomed, audience: [...new Set([...before, ...(await audienceOf(t, scheduleId))])] };
   });
 }
 
 async function perform(
   db: Db, me: string, op: Op, note: (scheduleId: string) => Promise<void>,
-): Promise<{ scheduleId: string; data?: unknown }> {
+): Promise<{ scheduleId: string; welcomed?: User }> {
   const depthOf = async (id: string) =>
     (await db.get<{ depth: number }>(`${ANCESTORS} SELECT MAX(depth) AS depth FROM up`, id))!.depth;
   const tooDeep = () => new AppError(400, `일정은 ${MAX_DEPTH}단계까지 만들 수 있어요.`);
@@ -576,6 +779,7 @@ async function perform(
       if (!direct) throw inheritedOnly();
       await db.run("UPDATE members SET role = ? WHERE schedule_id = ? AND user_id = ?", op.role, op.scheduleId, op.userId);
       await requireSomeManager(db, op.scheduleId);
+      if (op.role === "member") await withdrawInvites(db, op.userId, [op.scheduleId]);
       return { scheduleId: op.scheduleId };
     }
     case "member.remove": {
@@ -594,20 +798,52 @@ async function perform(
          WHERE n.user_id = ? AND c.schedule_id IN (${marks(below)})`,
         op.userId, ...below,
       );
+      await db.run(`DELETE FROM notifications WHERE user_id = ? AND schedule_id IN (${marks(below)})`, op.userId, ...below);
+      await withdrawInvites(db, op.userId, below);
       return { scheduleId: op.scheduleId };
     }
-    case "invite.create": {
+    case "link.set":
       await requireManager(db, me, op.scheduleId);
-      const invite = { token: randomBytes(18).toString("base64url"), expiresAt: Date.now() + INVITE_TTL };
-      await db.run("DELETE FROM invites WHERE schedule_id = ?", op.scheduleId);
+      if (op.mode === "off") await db.run("DELETE FROM invites WHERE schedule_id = ?", op.scheduleId);
+      else {
+        await db.run(
+          `INSERT INTO invites (schedule_id, token, expires_at, mode) VALUES (?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE mode = VALUES(mode), expires_at = VALUES(expires_at)`,
+          op.scheduleId, randomBytes(18).toString("base64url"), NEVER, op.mode,
+        );
+      }
+      return { scheduleId: op.scheduleId };
+    case "link.reset":
+      await requireManager(db, me, op.scheduleId);
       await db.run(
-        "INSERT INTO invites (schedule_id, token, expires_at) VALUES (?, ?, ?)", op.scheduleId, invite.token, invite.expiresAt,
+        "UPDATE invites SET token = ?, expires_at = ? WHERE schedule_id = ?", randomBytes(18).toString("base64url"), NEVER, op.scheduleId,
       );
-      return { scheduleId: op.scheduleId, data: invite };
-    }
-    case "invite.revoke":
+      return { scheduleId: op.scheduleId };
+    case "invite.cancel":
       await requireManager(db, me, op.scheduleId);
-      await db.run("DELETE FROM invites WHERE schedule_id = ?", op.scheduleId);
+      await db.run("DELETE FROM email_invites WHERE id = ? AND schedule_id = ?", op.id, op.scheduleId);
+      return { scheduleId: op.scheduleId };
+    case "request.approve": {
+      await requireManager(db, me, op.scheduleId);
+      const user = await db.get<User>(
+        `SELECT u.id, u.email, u.name FROM join_requests r JOIN users u ON u.id = r.user_id
+         WHERE r.schedule_id = ? AND r.user_id = ? AND r.denied_at IS NULL`,
+        op.scheduleId, op.userId,
+      );
+      if (!user) {
+        // 다른 관리자가 먼저 승인했으면 그대로 성공이다.
+        if (await roleOf(db, op.userId, op.scheduleId)) return { scheduleId: op.scheduleId };
+        throw new AppError(409, "이미 처리된 요청이에요.");
+      }
+      await join(db, user, op.scheduleId, "member");
+      await notify(db, me, { id: null, scheduleId: op.scheduleId }, "join_approved", [user.id]);
+      return { scheduleId: op.scheduleId, welcomed: user };
+    }
+    case "request.deny":
+      await requireManager(db, me, op.scheduleId);
+      await db.run(
+        "UPDATE join_requests SET denied_at = ? WHERE schedule_id = ? AND user_id = ? AND denied_at IS NULL", Date.now(), op.scheduleId, op.userId,
+      );
       return { scheduleId: op.scheduleId };
 
     case "card.create":

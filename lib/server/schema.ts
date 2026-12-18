@@ -134,4 +134,35 @@ export const MIGRATIONS: string[][] = [
       FOREIGN KEY (card_id) REFERENCES cards(id) ON DELETE CASCADE
     ) ${END}`,
   ],
+  [
+    `ALTER TABLE notifications MODIFY card_id ${ID} NULL`,
+    `ALTER TABLE notifications ADD COLUMN schedule_id ${ID} NULL,
+      ADD FOREIGN KEY (schedule_id) REFERENCES schedules(id) ON DELETE CASCADE`,
+    // 이미 퍼진 링크도 관리자 승인을 거치게 한다.
+    "ALTER TABLE invites ADD COLUMN mode VARCHAR(10) NOT NULL DEFAULT 'approve'",
+    `CREATE TABLE IF NOT EXISTS email_invites (
+      id ${ID} PRIMARY KEY,
+      schedule_id ${ID} NOT NULL,
+      email VARCHAR(254) NOT NULL,
+      role VARCHAR(10) NOT NULL,
+      token_hash ${HASH} NOT NULL UNIQUE,
+      invited_by ${ID},
+      mail VARCHAR(10) NOT NULL,
+      created_at BIGINT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      UNIQUE KEY one_per_person (schedule_id, email),
+      KEY inbox (email),
+      FOREIGN KEY (schedule_id) REFERENCES schedules(id) ON DELETE CASCADE,
+      FOREIGN KEY (invited_by) REFERENCES users(id) ON DELETE SET NULL
+    ) ${END}`,
+    `CREATE TABLE IF NOT EXISTS join_requests (
+      schedule_id ${ID} NOT NULL,
+      user_id ${ID} NOT NULL,
+      created_at BIGINT NOT NULL,
+      denied_at BIGINT,
+      PRIMARY KEY (schedule_id, user_id),
+      FOREIGN KEY (schedule_id) REFERENCES schedules(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ${END}`,
+  ],
 ];

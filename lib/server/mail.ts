@@ -1,7 +1,8 @@
 import "server-only";
 import nodemailer, { type Transporter } from "nodemailer";
+import type { Role, User } from "../types.ts";
 import { CODE_TTL, RESET_TTL } from "./auth.ts";
-import { AppError } from "./store.ts";
+import { AppError, INVITE_TTL } from "./store.ts";
 
 const holder = globalThis as typeof globalThis & { __gerberaMail?: Transporter };
 
@@ -86,4 +87,39 @@ export const sendEmailChanged = (to: string, next: string) =>
   send(to, {
     subject: "로그인 이메일이 바뀌었어요",
     lines: [`계정의 이메일이 ${next} 로 바뀌었어요. 앞으로는 새 이메일로 로그인해 주세요.`],
+  });
+
+/** 남이 지은 이름이 메일 앱에서 링크로 바뀌지 않게 한다. 초대 메일을 피싱에 쓰지 못하도록. */
+const inert = (text: string) => text.replace(/[\r\n]+/g, " ").replace(/([.:/@])(?=\S)/g, "$1\u2060");
+const by = (user: User) => `${inert(user.name)} 님(${user.email})`;
+
+export const sendInvite = (to: string, inviter: User, schedule: string, role: Role, token: string) =>
+  send(to, {
+    subject: `${inert(inviter.name)} 님이 ‘${inert(schedule)}’ 일정에 초대했어요`,
+    lines: [
+      `${by(inviter)}이 Gerbera 의 ‘${inert(schedule)}’ 일정에 ${role === "manager" ? "관리자" : "멤버"}로 초대했어요.`,
+      `계정이 없어도 이 이메일로 바로 만들 수 있어요. 초대는 ${INVITE_TTL / 86_400_000}일 동안 유효해요. 모르는 사람의 초대라면 무시해도 됩니다.`,
+    ],
+    link: { label: "초대 확인하기", url: url(`/invite/${token}`) },
+  });
+
+export const sendAdded = (to: string, inviter: User, schedule: string, scheduleId: string) =>
+  send(to, {
+    subject: `${inert(inviter.name)} 님이 ‘${inert(schedule)}’ 일정에 추가했어요`,
+    lines: [`${by(inviter)}이 ‘${inert(schedule)}’ 일정에 추가했어요. 지금부터 함께 볼 수 있어요.`],
+    link: { label: "일정 열기", url: url(`/s/${scheduleId}`) },
+  });
+
+export const sendJoinRequest = (to: string, requester: User, schedule: string, scheduleId: string) =>
+  send(to, {
+    subject: `${inert(requester.name)} 님이 ‘${inert(schedule)}’ 일정에 참여를 요청했어요`,
+    lines: [`${by(requester)}이 ‘${inert(schedule)}’ 일정에 참여하고 싶어 해요. 승인하기 전에는 아무것도 볼 수 없어요.`],
+    link: { label: "요청 확인하기", url: url(`/s/${scheduleId}?share`) },
+  });
+
+export const sendApproved = (to: string, schedule: string, scheduleId: string) =>
+  send(to, {
+    subject: `‘${inert(schedule)}’ 일정에 참여할 수 있어요`,
+    lines: [`관리자가 참여 요청을 승인했어요.`],
+    link: { label: "일정 열기", url: url(`/s/${scheduleId}`) },
   });

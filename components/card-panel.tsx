@@ -2,11 +2,12 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { uid } from "@/lib/client/data";
-import { dayLabel, today } from "@/lib/client/date";
+import { dayLabel, toDay, today } from "@/lib/client/date";
+import { finishedAt, isFinished } from "@/lib/apply";
 import { STATUS_LABEL, type Board, type Card, type Checklist, type Item } from "@/lib/types";
 import { toast } from "@/lib/client/toast";
 import { Progress } from "./board";
-import { RequestDelete, useDeleteCard } from "./card-actions";
+import { RequestDelete, useDeleteCard, useShareCards } from "./card-actions";
 import { Back, Calendar, Check, Close, Dots, Parent, People, Plus, StatusGlyph, ToCard } from "./icons";
 import { useAct } from "./session";
 import { Timeline } from "./timeline";
@@ -18,12 +19,13 @@ export function CardPanel({ board, card, onOpen, onClose }: Props) {
   const act = useAct(board.id);
   const [requesting, setRequesting] = useState(false);
   const remove = useDeleteCard(board.id);
+  const { share } = useShareCards(board.id);
   const [freshList, setFreshList] = useState<string | null>(null);
   const source = board.cards.find((c) => c.checklists.some((l) => l.items.some((i) => i.cardId === card.id)));
   const requester = board.members.find((m) => m.id === card.deleteBy);
   const assignees = card.assignees.flatMap((id) => board.members.find((m) => m.id === id) ?? []);
   const requested = card.status === "delete_requested";
-  const overdue = card.dueDate !== null && card.status !== "done" && card.dueDate < today();
+  const overdue = card.dueDate !== null && !isFinished(card.status) && card.dueDate < today();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -45,6 +47,8 @@ export function CardPanel({ board, card, onOpen, onClose }: Props) {
         <StatusMenu status={card.status} onSelect={(status) =>
           status === "delete_requested"
             ? setRequesting(true)
+            : status === "shared"
+            ? share(card)
             : act({ type: "card.move", id: card.id, status, beforeId: firstOf(board, card, status) })}>
           <button className="-ml-2 flex h-8 items-center gap-2 rounded-md px-2 font-medium hover:bg-hover data-[state=open]:bg-hover max-md:ml-0 pointer-coarse:h-10">
             <StatusGlyph status={card.status} /> {STATUS_LABEL[card.status]}
@@ -133,6 +137,14 @@ export function CardPanel({ board, card, onOpen, onClose }: Props) {
           <Property icon={<Calendar />} label="기한">
             <DueDate value={card.dueDate} overdue={overdue} onChange={(dueDate) => act({ type: "card.update", id: card.id, dueDate })} />
           </Property>
+          {isFinished(card.status) && (
+            <Property icon={<Check />} label="완료">
+              <span className="flex min-h-8 items-center gap-1.5 pointer-coarse:min-h-11">
+                {dayLabel(toDay(new Date(finishedAt(card))))}
+                {card.sharedAt !== null && <span className="text-soft">· {dayLabel(toDay(new Date(card.sharedAt)))} 공유</span>}
+              </span>
+            </Property>
+          )}
         </div>
 
         <Editable

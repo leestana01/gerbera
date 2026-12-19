@@ -43,7 +43,7 @@ async function act(user: User, op: Op, board?: string) {
 /** 열 사이의 상대 순서는 의미가 없으므로 열별로 묶어 비교한다. */
 const normalize = (b: Board) => ({
   ...b,
-  cards: Map.groupBy(b.cards.map((c) => ({ ...c, createdAt: 0, assignees: [...c.assignees].sort() })), (c) => c.status),
+  cards: Map.groupBy(b.cards.map((c) => ({ ...c, createdAt: 0, completedAt: c.completedAt !== null, sharedAt: c.sharedAt !== null, assignees: [...c.assignees].sort() })), (c) => c.status),
 });
 const card = async (id: string) => (await getBoard(db, boss.id, root)).cards.find((c) => c.id === id)!;
 const column = async (status: string) =>
@@ -626,4 +626,68 @@ test("일정을 지우면 초대·요청·알림도 사라지고, 동시에 수�
 test("한도를 넘은 주소는 건너뛰고 나머지는 초대한다", async () => {
   const { results } = await inviteByEmail(db, boss, root, ["a@example.com", "b@example.com", "a@example.com"], "member", (e) => e !== "a@example.com");
   assert.deepEqual(results.map((r) => r.status), ["limited", "invited"]);
+});
+
+/* ── 공유 완료 ──────────────────────────────────────────────────────── */
+
+const add = async (title: string, status: "todo" | "doing" | "done" = "done") => {
+  const id = uid();
+  await act(staff, { type: "card.create", id, scheduleId: root, title }, root);
+  if (status !== "todo") await act(staff, { type: "card.move", id, status, beforeId: null }, root);
+  return id;
+};
+
+test("끝난 카드만 한 번에 공유 완료로 넘기고, 되돌리면 원래 순서로 돌아온다", async () => {
+  const [a, b, c] = [await add("a"), await add("b"), await add("c")];
+  const doing = await add("d", "doing");
+  await db.run("UPDATE cards SET completed_at = 1000 WHERE id = ?", a);
+  await act(staff, { type: "card.share", scheduleId: root, ids: [a, b, c, doing, uid()] }, root);
+  assert.deepEqual((await column("shared")).sort(), ["a", "b", "c"]);
+  assert.deepEqual(await column("doing"), ["d"]);
+  assert.equal((await card(a)).completedAt, 1000);
+  const { sharedAt } = await card(a);
+  assert.ok(sharedAt);
+  // 다시 보낸 요청은 날짜도 기록도 바꾸지 않는다.
+  const count = (await getTimeline(db, staff.id, a)).length;
+  await act(staff, { type: "card.share", scheduleId: root, ids: [a] }, root);
+  assert.equal((await card(a)).sharedAt, sharedAt);
+  assert.equal((await getTimeline(db, staff.id, a)).length, count);
+
+  await act(staff, { type: "card.unshare", scheduleId: root, ids: [a, b, c] }, root);
+  assert.deepEqual(await column("done"), ["a", "b", "c"]);
+  assert.deepEqual([(await card(a)).completedAt, (await card(a)).sharedAt], [1000, null]);
+});
+
+test("다른 일정의 카드나 외부인의 요청은 공유 완료로 넘길 수 없다", async () => {
+  const a = await add("a");
+  await assert.rejects(execute(db, outsider.id, { type: "card.share", scheduleId: root, ids: [a] }), rejects(404));
+  const own = uid();
+  await execute(db, outsider.id, { type: "schedule.create", id: own, parentId: null, name: "남의 일정" });
+  await execute(db, outsider.id, { type: "card.share", scheduleId: own, ids: [a] });
+  assert.equal((await card(a)).status, "done");
+});
+
+test("완료일과 공유일: 삭제 요청을 되돌려도 남고, 다시 작업하면 지워진다", async () => {
+  const a = await add("a", "todo");
+  assert.equal((await card(a)).completedAt, null);
+  await act(staff, { type: "card.move", id: a, status: "shared", beforeId: null }, root);
+  await db.run("UPDATE cards SET completed_at = 1000, shared_at = 2000 WHERE id = ?", a);
+  await act(staff, { type: "card.requestDelete", id: a, reason: "" }, root);
+  await act(boss, { type: "card.restore", id: a }, root);
+  const back = await card(a);
+  assert.deepEqual([back.status, back.completedAt, back.sharedAt], ["shared", 1000, 2000]);
+  await act(staff, { type: "card.move", id: a, status: "doing", beforeId: null }, root);
+  assert.deepEqual([(await card(a)).completedAt, (await card(a)).sharedAt], [null, null]);
+});
+
+test("공유 완료된 카드와 연결된 아이템도 완료 상태로 연동된다", async () => {
+  const { i, item } = await cardWithItem();
+  const linked = uid();
+  await act(staff, { type: "item.promote", id: i, cardId: linked }, root);
+  await act(staff, { type: "card.move", id: linked, status: "shared", beforeId: null }, root);
+  assert.equal((await item()).done, true);
+  await act(staff, { type: "item.toggle", id: i, done: true }, root);
+  assert.equal((await card(linked)).status, "shared");
+  await act(staff, { type: "item.toggle", id: i, done: false }, root);
+  assert.equal((await card(linked)).status, "todo");
 });

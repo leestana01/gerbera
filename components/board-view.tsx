@@ -12,6 +12,7 @@ import { Header } from "./header";
 import { Dots } from "./icons";
 import { ScheduleDialog } from "./schedule-dialog";
 import { pathOf, useSession } from "./session";
+import { SharedCards } from "./shared-cards";
 import { ShareDialog } from "./share-dialog";
 import { Avatars, cx } from "./ui";
 
@@ -19,8 +20,12 @@ import { Avatars, cx } from "./ui";
 let pushed = false;
 
 function openCard(id: string | null) {
-  const url = id ? `${window.location.pathname}?card=${id}` : window.location.pathname;
-  const isOpen = new URLSearchParams(window.location.search).has("card");
+  const query = new URLSearchParams(window.location.search);
+  const isOpen = query.has("card");
+  query.delete("share");
+  if (id) query.set("card", id);
+  else query.delete("card");
+  const url = `${window.location.pathname}${query.size ? `?${query}` : ""}`;
   if (id && !isOpen) {
     window.history.pushState(null, "", url);
     pushed = true;
@@ -28,6 +33,12 @@ function openCard(id: string | null) {
     pushed = false;
     window.history.back();
   } else window.history.replaceState(null, "", url);
+}
+
+/** 공유 완료 화면도 주소(?view=shared)로 열려, 뒤로 가기와 링크가 통한다. */
+function showShared(on: boolean) {
+  pushed = false;
+  window.history.pushState(null, "", `${window.location.pathname}${on ? "?view=shared" : ""}`);
 }
 
 export function BoardView() {
@@ -118,6 +129,7 @@ function Loaded({ board }: { board: BoardData }) {
   const sharing = shareOpen || asked;
   const selected = board.cards.find((c) => c.id === cardId);
   const parents = pathOf(schedules, board.id).slice(0, -1);
+  const shown = { board, only: mineOnly ? user.id : null, selectedId: selected?.id ?? null, onOpen: openCard };
   const close = useCallback(() => openCard(null), []);
 
   useEffect(() => {
@@ -155,7 +167,11 @@ function Loaded({ board }: { board: BoardData }) {
           </button>
           <button onClick={() => setSettings(true)} aria-label="일정 설정" title="일정 설정" className="icon-btn"><Dots /></button>
         </Header>
-        <Board board={board} only={mineOnly ? user.id : null} selectedId={selected?.id ?? null} onOpen={openCard} />
+        {params.get("view") === "shared" ? (
+          <SharedCards {...shown} onBack={() => showShared(false)} />
+        ) : (
+          <Board {...shown} onOpenShared={() => showShared(true)} />
+        )}
       </div>
       {selected && <CardPanel key={selected.id} board={board} card={selected} onOpen={openCard} onClose={close} />}
       <ShareDialog

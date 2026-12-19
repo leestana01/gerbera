@@ -1,7 +1,7 @@
 "use client";
 
 import { toast } from "@/lib/client/toast";
-import type { Card } from "@/lib/types";
+import { SHARE_LIMIT, type Card } from "@/lib/types";
 import { useAct } from "./session";
 import { Dialog } from "./ui";
 
@@ -14,6 +14,33 @@ export function useDeleteCard(scheduleId: string) {
       toast("카드를 삭제했어요.", { label: "되돌리기", run: () => act({ type: "card.undelete", id: card.id }) });
     }
   };
+}
+
+/** 공유 완료로 넘긴 카드는 보드에서 사라지므로, 잘못 눌렀을 때 돌아올 길을 함께 준다. */
+export function useShareCards(scheduleId: string) {
+  const act = useAct(scheduleId);
+  const shareAll = async (ids: string[]) => {
+    const batch = ids.slice(0, SHARE_LIMIT);
+    const result = await act({ type: "card.share", scheduleId, ids: batch });
+    if (result.ok) {
+      toast(batch.length > 1 ? `카드 ${batch.length}개를 공유 완료로 옮겼어요.` : "공유 완료로 옮겼어요.", {
+        label: "되돌리기",
+        run: () => act({ type: "card.unshare", scheduleId, ids: batch }),
+      });
+    }
+  };
+  const share = async (card: Pick<Card, "id" | "status">) => {
+    if (card.status === "done") return shareAll([card.id]);
+    const result = await act({ type: "card.move", id: card.id, status: "shared", beforeId: null });
+    if (!result.ok) return;
+    const { status } = card;
+    // 삭제 요청으로 되돌리면 관리자에게 알림이 다시 가므로 되돌리기를 두지 않는다.
+    toast("공유 완료로 옮겼어요.", status === "delete_requested" ? undefined : {
+      label: "되돌리기",
+      run: () => act({ type: "card.move", id: card.id, status, beforeId: null }),
+    });
+  };
+  return { share, shareAll };
 }
 
 export function RequestDelete({ card, scheduleId, onClose }: { card: Card | null; scheduleId: string; onClose: () => void }) {

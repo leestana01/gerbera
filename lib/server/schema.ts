@@ -165,4 +165,11 @@ export const MIGRATIONS: string[][] = [
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     ) ${END}`,
   ],
+  [
+    "ALTER TABLE cards ADD COLUMN completed_at BIGINT NULL, ADD COLUMN shared_at BIGINT NULL",
+    // 이미 끝난 카드는 활동 기록에서 마지막으로 완료한 때를 찾는다.
+    `UPDATE cards SET completed_at = COALESCE(
+        (SELECT MAX(a.created_at) FROM activities a WHERE a.card_id = cards.id AND a.kind IN ('status', 'restored') AND a.text = 'done'), created_at)
+      WHERE completed_at IS NULL AND (status = 'done' OR (status = 'delete_requested' AND prev_status = 'done'))`,
+  ],
 ];

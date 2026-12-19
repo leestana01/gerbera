@@ -1,10 +1,28 @@
 import type { Op } from "./ops.ts";
 import type { Board, Card, Item, Status } from "./types.ts";
 
+/** 할 일이 끝난 상태인지 */
+export const isFinished = (status: Status | null) => status === "done" || status === "shared";
+
+/** 끝난 카드의 완료 시각 */
+export const finishedAt = (card: Pick<Card, "completedAt" | "createdAt">) => card.completedAt ?? card.createdAt;
+
+type Dates = Pick<Card, "completedAt" | "sharedAt">;
+/** 상태를 옮긴 뒤의 완료·공유 시각. 삭제를 요청했다 되돌려도 원래 날짜가 남는다. */
+export function datesAfterMove({ completedAt, sharedAt }: Dates, status: Status, now: number): Dates {
+  switch (status) {
+    case "todo":
+    case "doing": return { completedAt: null, sharedAt: null };
+    case "done": return { completedAt: completedAt ?? now, sharedAt: null };
+    case "shared": return { completedAt: completedAt ?? now, sharedAt: sharedAt ?? now };
+    case "delete_requested": return { completedAt, sharedAt };
+  }
+}
+
 /**
  * 상태 전이 규칙. 서버(store.ts)와 클라이언트의 낙관적 갱신이 같은 규칙을 쓴다.
  *
- * - 체크리스트 아이템의 완료 여부 ⇄ 연결된 카드의 "작업 완료" 상태는 항상 함께 움직인다.
+ * - 체크리스트 아이템의 완료 여부 ⇄ 연결된 카드가 끝난 상태(작업 완료, 공유 완료)인지는 항상 함께 움직인다.
  * - 삭제 요청 중인 카드는 체크해도 열을 옮기지 않고, 복원될 때 돌아갈 상태만 바꾼다.
  */
 export function statusAfterToggle(
@@ -12,17 +30,17 @@ export function statusAfterToggle(
   done: boolean,
 ): { status: Status; prevStatus: Status | null } {
   if (card.status === "delete_requested") {
-    if ((card.prevStatus === "done") === done) return card;
+    if (isFinished(card.prevStatus) === done) return card;
     return { status: card.status, prevStatus: done ? "done" : "todo" };
   }
-  if ((card.status === "done") === done) return card;
+  if (isFinished(card.status) === done) return card;
   if (done) return { status: "done", prevStatus: card.status };
   return { status: card.prevStatus === "doing" ? "doing" : "todo", prevStatus: "done" };
 }
 
 /** 카드가 이 상태로 옮겨졌을 때 연결된 아이템의 완료 여부. undefined 면 그대로 둔다. */
 export function itemDoneAfterMove(status: Status): boolean | undefined {
-  return status === "delete_requested" ? undefined : status === "done";
+  return status === "delete_requested" ? undefined : isFinished(status);
 }
 
 export function restoreStatus(prev: Status | null): Status {
@@ -62,6 +80,7 @@ function place(
     ...card,
     status,
     prevStatus: card.status === status ? card.prevStatus : card.status,
+    ...(card.status !== status && datesAfterMove(card, status, Date.now())),
     ...(status !== "delete_requested"
       ? { deleteBy: null, deleteReason: null }
       : card.status !== status && { deleteBy: me, deleteReason: reason }),
@@ -92,6 +111,8 @@ const blankCard = (id: string, title: string, me: string): Card => ({
   assignees: [me],
   createdBy: me,
   createdAt: Date.now(),
+  completedAt: null,
+  sharedAt: null,
   checklists: [],
 });
 
@@ -126,6 +147,16 @@ export function applyOp(board: Board, op: Op, me: string): Board {
       return mapCard(board, op.id, (c) => ({ ...c, assignees: op.userIds }));
     case "card.move":
       return place(board, op.id, op.status, { beforeId: op.beforeId }, me);
+    case "card.share":
+    case "card.unshare": {
+      const ids = new Set(op.ids);
+      const [from, to]: [Status, Status] = op.type === "card.share" ? ["done", "shared"] : ["shared", "done"];
+      const now = Date.now();
+      return {
+        ...board,
+        cards: board.cards.map((c) => (ids.has(c.id) && c.status === from ? { ...c, status: to, ...datesAfterMove(c, to, now) } : c)),
+      };
+    }
     case "card.requestDelete":
       return place(board, op.id, "delete_requested", "top", me, op.reason || null);
     case "card.restore": {
@@ -207,7 +238,7 @@ export function applyOp(board: Board, op: Op, me: string): Board {
       });
       if (!source) return board;
       const card = blankCard(op.cardId, source.title, me);
-      if (source.done) card.status = "done";
+      if (source.done) Object.assign(card, { status: "done", completedAt: card.createdAt });
       return { ...next, cards: [card, ...next.cards] };
     }
     default:

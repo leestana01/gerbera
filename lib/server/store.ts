@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { itemDoneAfterMove, restoreStatus, statusAfterToggle } from "../apply.ts";
+import { datesAfterMove, itemDoneAfterMove, restoreStatus, statusAfterToggle } from "../apply.ts";
 import type { Op } from "../ops.ts";
 import type {
   Activity, Board, Bootstrap, Card, Invitation, InviteOutcome, LinkMode, Member, MyCard, Notice, PendingInvite, Role, ScheduleNode,
@@ -206,6 +206,7 @@ export async function getBoard(db: Db, userId: string, scheduleId: string): Prom
     db.all<Omit<Card, "assignees" | "checklists">>(
       `SELECT id, title, description, status, prev_status AS prevStatus, due_date AS dueDate, delete_by AS deleteBy,
          delete_reason AS deleteReason, created_by AS createdBy, created_at AS createdAt,
+         completed_at AS completedAt, shared_at AS sharedAt,
          (SELECT COUNT(*) FROM activities a WHERE a.card_id = cards.id AND a.kind = 'comment') AS comments
        FROM cards WHERE schedule_id = ? AND deleted_at IS NULL ORDER BY position, created_at DESC`,
       scheduleId,
@@ -574,12 +575,13 @@ export function deleteAccount(db: Database, userId: string): Promise<string[]> {
 type CardRow = {
   id: string; scheduleId: string; title: string; status: Status; prevStatus: Status | null;
   deleteBy: string | null; createdBy: string | null; deletedAt: number | null;
+  completedAt: number | null; sharedAt: number | null;
 };
 
 async function cardFor(db: Db, userId: string, cardId: string, deleted = false): Promise<CardRow> {
   const card = await db.get<CardRow>(
     `SELECT id, schedule_id AS scheduleId, title, status, prev_status AS prevStatus, delete_by AS deleteBy,
-       created_by AS createdBy, deleted_at AS deletedAt FROM cards WHERE id = ?`,
+       created_by AS createdBy, deleted_at AS deletedAt, completed_at AS completedAt, shared_at AS sharedAt FROM cards WHERE id = ?`,
     cardId,
   );
   if (!card || (card.deletedAt !== null && !deleted)) throw notFound();
@@ -628,10 +630,7 @@ async function notify(
 const assigneesOf = async (db: Db, cardId: string) =>
   (await db.all<{ id: string }>("SELECT user_id AS id FROM card_assignees WHERE card_id = ? ORDER BY position", cardId)).map((r) => r.id);
 
-async function placeCard(
-  db: Db, me: string, card: CardRow, status: Status, where: { beforeId: string | null } | "top",
-  how: { kind?: "restored"; reason?: string | null } = {},
-) {
+async function reorder(db: Db, card: CardRow, status: Status, where: { beforeId: string | null } | "top") {
   const column = (await db.all<{ id: string }>(
     `SELECT id FROM cards WHERE schedule_id = ? AND status = ? AND deleted_at IS NULL AND id != ?
      ORDER BY position, created_at DESC`,
@@ -644,18 +643,26 @@ async function placeCard(
     if (i >= 0) at = i;
   }
   column.splice(at, 0, card.id);
-
-  const moved = card.status !== status;
-  const requested = status === "delete_requested";
-  if (moved) {
-    await db.run(
-      "UPDATE cards SET status = ?, prev_status = ?, delete_by = ?, delete_reason = ? WHERE id = ?",
-      status, card.status, requested ? me : null, requested ? how.reason || null : null, card.id,
-    );
-  }
   await db.run(
     `UPDATE cards SET position = FIELD(id, ${marks(column)}) WHERE id IN (${marks(column)})`, ...column, ...column,
   );
+}
+
+async function placeCard(
+  db: Db, me: string, card: CardRow, status: Status, where: { beforeId: string | null } | "top",
+  how: { kind?: "restored"; reason?: string | null } = {},
+) {
+  const moved = card.status !== status;
+  const requested = status === "delete_requested";
+  if (moved) {
+    const { completedAt, sharedAt } = datesAfterMove(card, status, Date.now());
+    await db.run(
+      "UPDATE cards SET status = ?, prev_status = ?, delete_by = ?, delete_reason = ?, completed_at = ?, shared_at = ? WHERE id = ?",
+      status, card.status, requested ? me : null, requested ? how.reason || null : null, completedAt, sharedAt, card.id,
+    );
+  }
+  // 공유 완료는 날짜순으로만 보므로 순서를 매기지 않는다. 계속 쌓이는 곳이라 매번 다시 매기면 느려진다.
+  if (status !== "shared") await reorder(db, card, status, where);
   if (!moved) return;
 
   const done = itemDoneAfterMove(status);
@@ -672,13 +679,14 @@ async function placeCard(
 }
 
 async function insertCard(db: Db, me: string, id: string, scheduleId: string, title: string, status: Status) {
+  const now = Date.now();
   const first = await db.get<{ position: number }>(
     "SELECT COALESCE(MIN(position), 1) - 1 AS position FROM cards WHERE schedule_id = ? AND status = ?", scheduleId, status,
   );
   await db.run(
-    `INSERT INTO cards (id, schedule_id, title, description, status, position, created_by, created_at)
-     VALUES (?, ?, ?, '', ?, ?, ?, ?)`,
-    id, scheduleId, title, status, first!.position, me, Date.now(),
+    `INSERT INTO cards (id, schedule_id, title, description, status, position, created_by, created_at, completed_at)
+     VALUES (?, ?, ?, '', ?, ?, ?, ?, ?)`,
+    id, scheduleId, title, status, first!.position, me, now, status === "done" ? now : null,
   );
   await db.run("INSERT INTO card_assignees (card_id, user_id, position) VALUES (?, ?, 0)", id, me);
   await log(db, id, me, "created", null);
@@ -892,6 +900,28 @@ async function perform(
       const card = await cardFor(db, me, op.id);
       await placeCard(db, me, card, op.status, { beforeId: op.beforeId });
       return { scheduleId: card.scheduleId };
+    }
+    case "card.share":
+    case "card.unshare": {
+      await requireMember(db, me, op.scheduleId);
+      const [from, to] = op.type === "card.share" ? ["done", "shared"] : ["shared", "done"];
+      // 그새 다른 사람이 옮기거나 지운 카드는 건너뛴다.
+      const ids = (await db.all<{ id: string }>(
+        `SELECT id FROM cards WHERE schedule_id = ? AND status = ? AND deleted_at IS NULL AND id IN (${marks(op.ids)})`,
+        op.scheduleId, from, ...op.ids,
+      )).map((r) => r.id);
+      if (ids.length > 0) {
+        const now = Date.now();
+        await db.run(
+          `UPDATE cards SET status = ?, completed_at = COALESCE(completed_at, ?), shared_at = ? WHERE id IN (${marks(ids)})`,
+          to, now, to === "shared" ? now : null, ...ids,
+        );
+        await db.run(
+          `INSERT INTO activities (id, card_id, user_id, kind, text, created_at) VALUES ${ids.map(() => "(?, ?, ?, 'status', ?, ?)").join(", ")}`,
+          ...ids.flatMap((id) => [newId(), id, me, to, now]),
+        );
+      }
+      return { scheduleId: op.scheduleId };
     }
     case "card.requestDelete": {
       const card = await cardFor(db, me, op.id);

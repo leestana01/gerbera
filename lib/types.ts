@@ -1,12 +1,16 @@
-export const STATUSES = ["todo", "doing", "done", "delete_requested"] as const;
+export const STATUSES = ["todo", "doing", "done", "shared", "delete_requested"] as const;
 export type Status = (typeof STATUSES)[number];
 
 export const STATUS_LABEL: Record<Status, string> = {
   todo: "작업 전",
   doing: "작업 중",
   done: "작업 완료",
+  shared: "공유 완료",
   delete_requested: "삭제 요청",
 };
+
+/** 한 번에 공유 완료로 넘길 수 있는 카드 수 */
+export const SHARE_LIMIT = 1000;
 
 export type Role = "manager" | "member";
 
@@ -49,6 +53,9 @@ export type Card = {
   assignees: string[];
   createdBy: string | null;
   createdAt: number;
+  /** 작업을 끝낸 때와 결과를 공유한 때. 다시 작업 전·중으로 돌아가면 지워진다. */
+  completedAt: number | null;
+  sharedAt: number | null;
   checklists: Checklist[];
 };
 

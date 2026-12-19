@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { STATUSES } from "./types.ts";
+import { SHARE_LIMIT, STATUSES } from "./types.ts";
 
 const id = z.string().regex(/^[a-z0-9]{16,32}$/);
 const title = z.string().trim().min(1).max(200);
@@ -31,6 +31,9 @@ export const opSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("card.assign"), id, userIds: z.array(id).max(100) }),
   /** beforeId 카드 바로 앞에 놓는다. null 이면 열의 맨 끝. */
   z.object({ type: z.literal("card.move"), id, status: z.enum(STATUSES), beforeId: id.nullable() }),
+  /** 끝난 카드를 한 번에 공유 완료로 넘기고, 그것을 되돌린다. */
+  z.object({ type: z.literal("card.share"), scheduleId: id, ids: z.array(id).min(1).max(SHARE_LIMIT) }),
+  z.object({ type: z.literal("card.unshare"), scheduleId: id, ids: z.array(id).min(1).max(SHARE_LIMIT) }),
   z.object({ type: z.literal("card.requestDelete"), id, reason: z.string().trim().max(200) }),
   z.object({ type: z.literal("card.restore"), id }),
   /* 삭제는 30일 동안 되돌릴 수 있다 (undelete). */

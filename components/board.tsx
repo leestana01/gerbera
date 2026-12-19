@@ -8,20 +8,24 @@ import {
   arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { uid } from "@/lib/client/data";
-import { dayLabel, today } from "@/lib/client/date";
+import { finishedAt } from "@/lib/apply";
+import { dayLabel, toDay, today, useToday } from "@/lib/client/date";
 import { STATUS_LABEL, STATUSES, type Board as BoardData, type Card, type Status } from "@/lib/types";
-import { RequestDelete, useDeleteCard } from "./card-actions";
+import { RequestDelete, useDeleteCard, useShareCards } from "./card-actions";
 import { Calendar, Comment, Parent, Plus, StatusGlyph } from "./icons";
 import { useAct } from "./session";
 import { AddInput, Avatars, cx, StatusMenu } from "./ui";
 
-type Columns = Record<Status, string[]>;
+/** 공유 완료는 계속 쌓이므로 열로 펼치지 않고, 좁은 칸과 따로 모아 보는 화면을 둔다. */
+type Lane = Exclude<Status, "shared">;
+const LANES = STATUSES.filter((s): s is Lane => s !== "shared");
+type Columns = Record<Lane, string[]>;
 type Source = { cardId: string; title: string };
 
 const isStatus = (id: unknown): id is Status => STATUSES.includes(id as Status);
-const columnOf = (columns: Columns, id: string) => (isStatus(id) ? id : STATUSES.find((s) => columns[s].includes(id)));
+const columnOf = (columns: Columns, id: string) => LANES.find((s) => s === id) ?? LANES.find((s) => columns[s].includes(id));
 
 /** 포인터가 있으면 포인터 아래를, 키보드라면 가장 가까운 곳을 고른다. 열보다 카드가 우선한다. */
 const collision: CollisionDetection = (args) => {
@@ -31,25 +35,28 @@ const collision: CollisionDetection = (args) => {
   return cards.length > 0 ? cards : hits;
 };
 
-export function Board({ board, only, selectedId, onOpen }: {
+export function Board({ board, only, selectedId, onOpen, onOpenShared }: {
   board: BoardData;
   only: string | null;
   selectedId: string | null;
   onOpen: (id: string) => void;
+  onOpenShared: () => void;
 }) {
   const act = useAct(board.id);
   const [drag, setDrag] = useState<{ id: string; columns: Columns } | null>(null);
   const [requesting, setRequesting] = useState<Card | null>(null);
   const remove = useDeleteCard(board.id);
-  const [tab, setTab] = useState<Status>("todo");
+  const { share, shareAll } = useShareCards(board.id);
+  const [tab, setTab] = useState<Lane>("todo");
   const track = useRef<HTMLDivElement>(null);
 
   const cards = useMemo(() => new Map(board.cards.map((c) => [c.id, c])), [board.cards]);
   const settled = useMemo(() => {
     const columns: Columns = { todo: [], doing: [], done: [], delete_requested: [] };
-    for (const c of board.cards) if (!only || c.assignees.includes(only)) columns[c.status].push(c.id);
+    for (const c of board.cards) if (c.status !== "shared" && (!only || c.assignees.includes(only))) columns[c.status].push(c.id);
     return columns;
   }, [board.cards, only]);
+  const sharedCount = board.cards.filter((c) => c.status === "shared" && (!only || c.assignees.includes(only))).length;
   const sources = useMemo(() => {
     const map = new Map<string, Source>();
     for (const c of board.cards) {
@@ -92,6 +99,11 @@ export function Board({ board, only, selectedId, onOpen }: {
     setDrag(null);
     if (!over || !drag) return;
     const id = String(active.id);
+    if (over.id === "shared") {
+      const card = cards.get(id);
+      if (card) share(card);
+      return;
+    }
     const status = columnOf(drag.columns, id);
     if (!status) return;
     let order = drag.columns[status];
@@ -102,15 +114,15 @@ export function Board({ board, only, selectedId, onOpen }: {
     act({ type: "card.move", id, status, beforeId: order[order.indexOf(id) + 1] ?? null });
   }
 
-  const showTab = (status: Status, behavior: ScrollBehavior = "smooth") => {
+  const showTab = (status: Lane, behavior: ScrollBehavior = "smooth") => {
     const el = track.current;
-    el?.scrollTo({ left: el.clientWidth * STATUSES.indexOf(status), behavior });
+    el?.scrollTo({ left: el.clientWidth * LANES.indexOf(status), behavior });
   };
   const add = (title: string) => {
     act({ type: "card.create", id: uid(), scheduleId: board.id, title });
     showTab("todo");
   };
-  const move = (id: string, status: Status) =>
+  const move = (id: string, status: Lane) =>
     act({ type: "card.move", id, status, beforeId: settled[status].find((c) => c !== id) ?? null });
 
   const rowProps = (card: Card) => ({
@@ -119,7 +131,8 @@ export function Board({ board, only, selectedId, onOpen }: {
     source: sources.get(card.id),
     selected: card.id === selectedId,
     onOpen,
-    onMove: (status: Status) => (status === "delete_requested" ? setRequesting(card) : move(card.id, status)),
+    onMove: (status: Status) =>
+      status === "delete_requested" ? setRequesting(card) : status === "shared" ? share(card) : move(card.id, status),
     onRestore: () => act({ type: "card.restore", id: card.id }),
     onDelete: board.role === "manager" ? () => remove(card) : undefined,
   });
@@ -127,7 +140,7 @@ export function Board({ board, only, selectedId, onOpen }: {
   return (
     <>
       <div role="tablist" aria-label="상태" className="flex flex-none border-b border-line px-2 md:hidden">
-        {STATUSES.map((s) => (
+        {LANES.map((s) => (
           <button
             key={s}
             role="tab"
@@ -154,7 +167,7 @@ export function Board({ board, only, selectedId, onOpen }: {
           ref={track}
           onScroll={(e) => {
             const el = e.currentTarget;
-            const next = STATUSES[Math.round(el.scrollLeft / el.clientWidth)];
+            const next = LANES[Math.round(el.scrollLeft / el.clientWidth)];
             if (next && next !== tab) setTab(next);
           }}
           className={cx(
@@ -162,18 +175,31 @@ export function Board({ board, only, selectedId, onOpen }: {
             !drag && "max-md:snap-x max-md:snap-mandatory",
           )}
         >
-          {STATUSES.map((s) => (
-            <Column key={s} status={s} ids={columns[s]} count={settled[s].length} filtered={only !== null} dragging={drag !== null}>
-              {s === "todo" && <QuickAdd onAdd={add} className="mb-2 max-md:hidden" hotkey autoFocus={board.cards.length === 0} />}
-              <SortableContext items={columns[s]} strategy={verticalListSortingStrategy}>
-                <ul aria-label={STATUS_LABEL[s]} className="flex flex-col gap-2">
-                  {columns[s].map((id) => {
-                    const card = cards.get(id);
-                    return card && <SortableRow key={id} {...rowProps(card)} />;
-                  })}
-                </ul>
-              </SortableContext>
-            </Column>
+          {LANES.map((s) => (
+            <Fragment key={s}>
+              <Column status={s} ids={columns[s]} count={settled[s].length} filtered={only !== null} dragging={drag !== null}>
+                {s === "todo" && <QuickAdd onAdd={add} className="mb-2 max-md:hidden" hotkey autoFocus={board.cards.length === 0} />}
+                {s === "done" && (
+                  <>
+                    <ShareDone cards={settled.done.flatMap((id) => cards.get(id) ?? [])} onShare={shareAll} />
+                    {sharedCount > 0 && (
+                      <button onClick={onOpenShared} className="mb-2 flex h-11 flex-none items-center gap-2 rounded-lg px-3 text-soft md:hidden">
+                        <StatusGlyph status="shared" /> 공유 완료 {sharedCount}개 보기
+                      </button>
+                    )}
+                  </>
+                )}
+                <SortableContext items={columns[s]} strategy={verticalListSortingStrategy}>
+                  <ul aria-label={STATUS_LABEL[s]} className="flex flex-col gap-2">
+                    {columns[s].map((id) => {
+                      const card = cards.get(id);
+                      return card && <SortableRow key={id} {...rowProps(card)} />;
+                    })}
+                  </ul>
+                </SortableContext>
+              </Column>
+              {s === "done" && <SharedLane count={sharedCount} dragging={drag !== null} onOpen={onOpenShared} />}
+            </Fragment>
           ))}
         </div>
         <DragOverlay dropAnimation={{ duration: 160, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" }}>
@@ -191,6 +217,48 @@ export function Board({ board, only, selectedId, onOpen }: {
 
       <RequestDelete card={requesting} scheduleId={board.id} onClose={() => setRequesting(null)} />
     </>
+  );
+}
+
+/** 지난 날 끝낸 카드를 한 번에 넘긴다. 실제로 공유했는지는 사람만 알 수 있으므로 저절로 옮기지 않는다. */
+function ShareDone({ cards, onShare }: { cards: Card[]; onShare: (ids: string[]) => void }) {
+  const day = useToday();
+  if (cards.length === 0) return null;
+  const past = cards.filter((c) => toDay(new Date(finishedAt(c))) < day);
+  const batch = past.length > 0 ? past : cards;
+  return (
+    <button
+      onClick={(e) => {
+        // 두 번 눌러 이어서 나타난 오늘 카드까지 넘기는 일을 막는다.
+        if (e.detail <= 1) onShare(batch.map((c) => c.id));
+      }}
+      title={`${past.length > 0 ? "어제까지" : "오늘"} 끝낸 카드 ${batch.length}개를 공유 완료로 옮기기`}
+      className="mb-2 flex min-h-10 flex-none items-center gap-2 rounded-lg border border-line px-3 py-1.5 text-left text-soft hover:border-ink hover:text-ink max-md:min-h-11"
+    >
+      <StatusGlyph status="shared" className="flex-none" />
+      <span>{past.length > 0 ? "어제까지" : "오늘"} {batch.length}개 공유 완료로</span>
+    </button>
+  );
+}
+
+/** 공유 완료: 카드를 끌어다 놓거나, 눌러서 모아 본다. */
+function SharedLane({ count, dragging, onOpen }: { count: number; dragging: boolean; onOpen: () => void }) {
+  const { setNodeRef, isOver } = useDroppable({ id: "shared" });
+  return (
+    <button
+      ref={setNodeRef}
+      onClick={onOpen}
+      aria-label={`공유 완료 ${count}개 모아 보기`}
+      title="공유 완료 모아 보기"
+      className={cx(
+        "flex w-11 flex-none flex-col items-center gap-2 rounded-xl border border-dashed bg-lane pt-2.5 text-soft hover:text-ink max-md:hidden",
+        isOver ? "border-ink text-ink" : dragging ? "border-faint" : "border-transparent",
+      )}
+    >
+      <StatusGlyph status="shared" />
+      <span className="font-semibold [writing-mode:vertical-rl]">공유 완료</span>
+      <span className="text-xs text-faint tabular-nums">{count || ""}</span>
+    </button>
   );
 }
 
@@ -229,7 +297,7 @@ function QuickAdd({ onAdd, className, hotkey, autoFocus }: {
 }
 
 function Column({ status, ids, count, filtered, dragging, children }: {
-  status: Status;
+  status: Lane;
   ids: string[];
   count: number;
   filtered: boolean;
@@ -260,7 +328,7 @@ function Column({ status, ids, count, filtered, dragging, children }: {
   );
 }
 
-const EMPTY: Record<Status, string> = {
+const EMPTY: Record<Lane, string> = {
   todo: "할 일을 적으면 여기에 쌓여요",
   doing: "시작한 일을 여기로 옮겨 주세요",
   done: "끝낸 일이 모여요",

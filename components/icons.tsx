@@ -55,6 +55,13 @@ export function StatusGlyph({ status, ...props }: P & { status: Status }) {
           <path d="m5.3 8.2 1.9 1.9 3.5-4" stroke="var(--paper)" />
         </Svg>
       );
+    case "shared":
+      return (
+        <Svg {...props}>
+          <circle cx="8" cy="8" r="6.5" fill="currentColor" stroke="none" />
+          <path d="m5.8 10.2 4.3-4.3M6.7 5.8h3.5v3.5" stroke="var(--paper)" />
+        </Svg>
+      );
     case "delete_requested":
       return (
         <Svg {...props} className={`text-gerbera ${props.className ?? ""}`}>

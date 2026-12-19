@@ -100,10 +100,10 @@ export function SharedCards({ board, only, selectedId, onOpen, onBack }: {
   return (
     <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto px-6 pb-[calc(2rem+env(safe-area-inset-bottom))] max-md:px-4">
       <div className="max-w-3xl">
-        <button onClick={onBack} className="-ml-1.5 flex h-8 items-center gap-1 rounded-md pr-2 text-soft hover:text-ink pointer-coarse:h-11">
+        <button onClick={onBack} className="-ml-1.5 flex h-11 items-center gap-1 pr-2 text-soft md:hidden">
           <Back /> 보드로
         </button>
-        <h2 className="mt-1 text-xl font-semibold tracking-tight">
+        <h2 className="mt-1 text-xl font-semibold md:sr-only tracking-tight">
           공유 완료 <span className="ml-0.5 text-base font-normal text-faint tabular-nums">{found.length}</span>
         </h2>
 

@@ -8,7 +8,7 @@ import {
   arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { uid } from "@/lib/client/data";
 import { finishedAt } from "@/lib/apply";
 import { dayLabel, toDay, today, useToday } from "@/lib/client/date";
@@ -18,7 +18,7 @@ import { Calendar, Comment, Parent, Plus, StatusGlyph } from "./icons";
 import { useAct } from "./session";
 import { AddInput, Avatars, cx, StatusMenu } from "./ui";
 
-/** 공유 완료는 계속 쌓이므로 열로 펼치지 않고, 좁은 칸과 따로 모아 보는 화면을 둔다. */
+/** 공유 완료는 계속 쌓이므로 열로 펼치지 않고 따로 모아 보는 화면을 둔다. */
 type Lane = Exclude<Status, "shared">;
 const LANES = STATUSES.filter((s): s is Lane => s !== "shared");
 type Columns = Record<Lane, string[]>;
@@ -30,6 +30,9 @@ const columnOf = (columns: Columns, id: string) => LANES.find((s) => s === id) ?
 /** 포인터가 있으면 포인터 아래를, 키보드라면 가장 가까운 곳을 고른다. 열보다 카드가 우선한다. */
 const collision: CollisionDetection = (args) => {
   const within = pointerWithin(args);
+  // 작업 완료 열 안에 겹쳐 있으므로 먼저 본다.
+  const share = within.find((h) => h.id === "shared");
+  if (share) return [share];
   const hits = within.length > 0 ? within : closestCorners(args);
   const cards = hits.filter((h) => !isStatus(h.id));
   return cards.length > 0 ? cards : hits;
@@ -176,30 +179,27 @@ export function Board({ board, only, selectedId, onOpen, onOpenShared }: {
           )}
         >
           {LANES.map((s) => (
-            <Fragment key={s}>
-              <Column status={s} ids={columns[s]} count={settled[s].length} filtered={only !== null} dragging={drag !== null}>
-                {s === "todo" && <QuickAdd onAdd={add} className="mb-2 max-md:hidden" hotkey autoFocus={board.cards.length === 0} />}
-                {s === "done" && (
-                  <>
-                    <ShareDone cards={settled.done.flatMap((id) => cards.get(id) ?? [])} onShare={shareAll} />
-                    {sharedCount > 0 && (
-                      <button onClick={onOpenShared} className="mb-2 flex h-11 flex-none items-center gap-2 rounded-lg px-3 text-soft md:hidden">
-                        <StatusGlyph status="shared" /> 공유 완료 {sharedCount}개 보기
-                      </button>
-                    )}
-                  </>
-                )}
-                <SortableContext items={columns[s]} strategy={verticalListSortingStrategy}>
-                  <ul aria-label={STATUS_LABEL[s]} className="flex flex-col gap-2">
-                    {columns[s].map((id) => {
-                      const card = cards.get(id);
-                      return card && <SortableRow key={id} {...rowProps(card)} />;
-                    })}
-                  </ul>
-                </SortableContext>
-              </Column>
-              {s === "done" && <SharedLane count={sharedCount} dragging={drag !== null} onOpen={onOpenShared} />}
-            </Fragment>
+            <Column key={s} status={s} ids={columns[s]} count={settled[s].length} filtered={only !== null} dragging={drag !== null}>
+              {s === "todo" && <QuickAdd onAdd={add} className="mb-2 max-md:hidden" hotkey autoFocus={board.cards.length === 0} />}
+              {s === "done" && (
+                <>
+                  {drag ? <ShareDrop /> : <ShareDone cards={settled.done.flatMap((id) => cards.get(id) ?? [])} onShare={shareAll} />}
+                  {sharedCount > 0 && (
+                    <button onClick={onOpenShared} className="mb-2 flex h-11 flex-none items-center gap-2 rounded-lg px-3 text-soft md:hidden">
+                      <StatusGlyph status="shared" /> 공유 완료 {sharedCount}개 보기
+                    </button>
+                  )}
+                </>
+              )}
+              <SortableContext items={columns[s]} strategy={verticalListSortingStrategy}>
+                <ul aria-label={STATUS_LABEL[s]} className="flex flex-col gap-2">
+                  {columns[s].map((id) => {
+                    const card = cards.get(id);
+                    return card && <SortableRow key={id} {...rowProps(card)} />;
+                  })}
+                </ul>
+              </SortableContext>
+            </Column>
           ))}
         </div>
         <DragOverlay dropAnimation={{ duration: 160, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" }}>
@@ -241,24 +241,19 @@ function ShareDone({ cards, onShare }: { cards: Card[]; onShare: (ids: string[])
   );
 }
 
-/** 공유 완료: 카드를 끌어다 놓거나, 눌러서 모아 본다. */
-function SharedLane({ count, dragging, onOpen }: { count: number; dragging: boolean; onOpen: () => void }) {
+/** 카드를 끄는 동안 ShareDone 자리에 나타나는, 놓으면 공유 완료가 되는 곳 */
+function ShareDrop() {
   const { setNodeRef, isOver } = useDroppable({ id: "shared" });
   return (
-    <button
+    <div
       ref={setNodeRef}
-      onClick={onOpen}
-      aria-label={`공유 완료 ${count}개 모아 보기`}
-      title="공유 완료 모아 보기"
       className={cx(
-        "flex w-11 flex-none flex-col items-center gap-2 rounded-xl border border-dashed bg-lane pt-2.5 text-soft hover:text-ink max-md:hidden",
-        isOver ? "border-ink text-ink" : dragging ? "border-faint" : "border-transparent",
+        "sticky top-0 z-2 mb-2 flex h-10 flex-none items-center gap-2 rounded-lg border border-dashed bg-lane px-3 max-md:h-11",
+        isOver ? "border-ink text-ink" : "border-faint text-soft",
       )}
     >
-      <StatusGlyph status="shared" />
-      <span className="font-semibold [writing-mode:vertical-rl]">공유 완료</span>
-      <span className="text-xs text-faint tabular-nums">{count || ""}</span>
-    </button>
+      <StatusGlyph status="shared" /> 공유 완료로 놓기
+    </div>
   );
 }
 

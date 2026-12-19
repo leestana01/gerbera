@@ -123,6 +123,8 @@ function Loaded({ board }: { board: BoardData }) {
   const [settings, setSettings] = useState(false);
   const params = useSearchParams();
   const cardId = params.get("card");
+  const sharedView = params.get("view") === "shared";
+  const sharedCount = board.cards.filter((c) => c.status === "shared" && (!mineOnly || c.assignees.includes(user.id))).length;
   // 참여 요청 메일·알림의 링크(?share)로 들어오면 공유 창이 열려 있다.
   const asked = params.has("share");
   const [shareOpen, setShareOpen] = useState(false);
@@ -140,7 +142,7 @@ function Loaded({ board }: { board: BoardData }) {
     <div className="flex min-h-0 flex-1">
       <div className="flex min-w-0 flex-1 flex-col">
         <Header>
-          <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
             {parents.map((p) => (
               <span key={p.id} className="flex min-w-0 flex-initial gap-1.5 text-soft max-md:hidden">
                 <Link href={`/s/${p.id}`} className="truncate hover:text-ink">{p.name}</Link>
@@ -148,6 +150,19 @@ function Loaded({ board }: { board: BoardData }) {
               </span>
             ))}
             <h1 className="truncate font-semibold">{board.name}</h1>
+            <div role="group" aria-label="보기" className="ml-3 flex flex-none rounded-lg bg-lane p-0.5 max-md:hidden">
+              {[false, true].map((on) => (
+                <button
+                  key={String(on)}
+                  aria-pressed={sharedView === on}
+                  onClick={() => sharedView !== on && showShared(on)}
+                  className={cx("h-7 rounded-md px-2.5 pointer-coarse:h-9", sharedView === on ? "bg-raised font-medium shadow-[0_1px_2px_rgb(30_10_15/0.1)]" : "text-soft hover:text-ink")}
+                >
+                  {on ? "공유 완료" : "보드"}
+                  {on && sharedCount > 0 && <span className="ml-1.5 text-xs font-normal text-faint tabular-nums">{sharedCount}</span>}
+                </button>
+              ))}
+            </div>
           </div>
           <button
             aria-pressed={mineOnly}
@@ -167,7 +182,7 @@ function Loaded({ board }: { board: BoardData }) {
           </button>
           <button onClick={() => setSettings(true)} aria-label="일정 설정" title="일정 설정" className="icon-btn"><Dots /></button>
         </Header>
-        {params.get("view") === "shared" ? (
+        {sharedView ? (
           <SharedCards {...shown} onBack={() => showShared(false)} />
         ) : (
           <Board {...shown} onOpenShared={() => showShared(true)} />

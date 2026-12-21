@@ -227,7 +227,7 @@ export function Dialog({
         <RDialog.Content
           aria-describedby={undefined}
           className={cx(
-            "fixed top-[12dvh] left-1/2 z-50 flex max-h-[76dvh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 animate-rise flex-col rounded-xl bg-raised shadow-[0_20px_60px_rgb(0_0_0/0.2)]",
+            "fixed inset-x-4 top-[12dvh] z-50 mx-auto flex max-h-[76dvh] max-w-md animate-rise flex-col rounded-xl bg-raised shadow-[0_20px_60px_rgb(0_0_0/0.2)]",
             className,
           )}
         >

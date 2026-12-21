@@ -6,7 +6,7 @@ import { BOOTSTRAP, post } from "@/lib/client/data";
 import { toast } from "@/lib/client/toast";
 import { CodeForm, EmailField, ErrorText, Field, NewPasswordFields, PasswordField, text, useSubmit } from "./form";
 import { useSession } from "./session";
-import { KakaoSymbol } from "./icons";
+import { KakaoSymbol, Mail } from "./icons";
 import { Dialog } from "./ui";
 
 type View = "main" | "email" | "password" | "delete" | { ticket: string; email: string };
@@ -45,7 +45,6 @@ function Body({ onClose }: { onClose: () => void }) {
   return <Main onView={setView} onClose={onClose} />;
 }
 
-const link = "flex-none text-soft underline-offset-4 hover:text-ink hover:underline pointer-coarse:min-h-11";
 
 function Main({ onView, onClose }: { onView: (view: View) => void; onClose: () => void }) {
   const { user, account } = useSession();
@@ -67,24 +66,53 @@ function Main({ onView, onClose }: { onView: (view: View) => void; onClose: () =
         </div>
         <ErrorText>{error}</ErrorText>
       </form>
-      <div className="mt-5 flex min-h-10 items-center justify-between gap-3 border-b border-line">
-        <span className="min-w-0 truncate"><span className="mr-3 text-soft">이메일</span>{user.email}</span>
-        <button className={link} onClick={() => onView("email")}>바꾸기</button>
-      </div>
-      <div className="flex min-h-10 items-center justify-between gap-3 border-b border-line">
-        <span className="min-w-0 truncate">
-          <span className="mr-3 text-soft">비밀번호</span>
-          {!account.password && <span className="text-faint">정하지 않음</span>}
+      <div className="mt-4 flex items-center gap-3">
+        <span className="min-w-0 flex-1">
+          <span className="block text-soft">이메일</span>
+          <span className="block truncate">{user.email}</span>
         </span>
-        <button className={link} onClick={() => onView("password")}>{account.password ? "바꾸기" : "정하기"}</button>
+        <button className={quiet} onClick={() => onView("email")}>바꾸기</button>
       </div>
-      {(account.kakaoReady || account.kakao) && <KakaoRow />}
-      <button className="mt-5 text-soft hover:text-gerbera pointer-coarse:min-h-9" onClick={() => onView("delete")}>계정 삭제</button>
+
+      <section aria-labelledby="sign-in-ways" className="mt-7">
+        <h3 id="sign-in-ways" className="text-xs text-soft">로그인 방법</h3>
+        <ul className="mt-1 divide-y divide-line">
+          <Way
+            icon={<Mail width={16} height={16} />}
+            title="비밀번호"
+            note={account.password ? "이메일과 비밀번호로 로그인해요" : "아직 없어요. 정하면 이메일로도 로그인할 수 있어요"}
+            action={account.password
+              ? <button className={quiet} onClick={() => onView("password")}>바꾸기</button>
+              : <button className={setup} onClick={() => onView("password")}>정하기</button>}
+          />
+          {(account.kakaoReady || account.kakao) && <KakaoWay />}
+        </ul>
+      </section>
+      <div className="mt-4 border-t border-line pt-4">
+        <button className="text-soft hover:text-gerbera pointer-coarse:min-h-9" onClick={() => onView("delete")}>계정 삭제</button>
+      </div>
     </>
   );
 }
 
-function KakaoRow() {
+const quiet = "btn h-8 flex-none px-2 text-soft hover:bg-hover hover:text-ink pointer-coarse:h-10";
+const setup = "btn h-8 flex-none border border-line px-3 hover:border-ink pointer-coarse:h-10";
+
+/** 로그인 방법 하나. 무엇인지, 지금 어떤지, 무엇을 할 수 있는지 한 줄에 */
+function Way({ icon, title, note, action, tile }: { icon: ReactNode; title: string; note: ReactNode; action: ReactNode; tile?: string }) {
+  return (
+    <li className="flex items-center gap-3 py-3">
+      <span className={`flex size-8 flex-none items-center justify-center rounded-lg ${tile ?? "bg-lane text-soft"}`} aria-hidden>{icon}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block font-medium">{title}</span>
+        <span className="block text-xs text-soft">{note}</span>
+      </span>
+      {action}
+    </li>
+  );
+}
+
+function KakaoWay() {
   const { account } = useSession();
   const [busy, setBusy] = useState(false);
   const unlink = async () => {
@@ -92,38 +120,33 @@ function KakaoRow() {
     try {
       await post("/api/profile/kakao/unlink");
       await mutate(BOOTSTRAP);
-      toast("카카오 연결을 끊었어요. 이메일과 비밀번호로 로그인해 주세요.");
+      toast("카카오 연결을 끊었어요. 이제 이메일과 비밀번호로 로그인해요.");
     } catch (error) {
       toast((error as Error).message);
     } finally {
       setBusy(false);
     }
   };
+  const connect = () => {
+    const next = window.location.pathname + window.location.search;
+    // 카카오로 떠나는 API 경로라 페이지 이동이어야 한다.
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+    window.location.assign(`/api/auth/kakao?${new URLSearchParams({ mode: "link", next })}`);
+  };
   return (
-    <div className="flex min-h-10 items-center justify-between gap-3 border-b border-line">
-      <span className="flex min-w-0 items-center gap-3">
-        <span className="text-soft">카카오</span>
-        {account.kakao && <span className="flex items-center gap-1.5"><KakaoSymbol size={14} />연결됨</span>}
-      </span>
-      {!account.kakao ? (
-        <button
-          className={link}
-          onClick={() => {
-            const next = window.location.pathname + window.location.search;
-            // 카카오로 떠나는 API 경로라 페이지 이동이어야 한다.
-            // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-            window.location.assign(`/api/auth/kakao?${new URLSearchParams({ mode: "link", next })}`);
-          }}
-        >
-          연결하기
-        </button>
-      ) : account.password ? (
-        <button className={link} disabled={busy} onClick={unlink}>연결 끊기</button>
-      ) : (
-        // 끊으면 들어올 방법이 없어진다.
-        <span className="flex-none text-xs text-faint">비밀번호를 정하면 끊을 수 있어요</span>
-      )}
-    </div>
+    <Way
+      icon={<KakaoSymbol size={16} />}
+      tile="bg-[#FEE500] text-black/85"
+      title="카카오"
+      note={!account.kakao
+        ? "연결하면 카카오로 바로 로그인해요"
+        : account.password
+          ? "연결됨 · 카카오로 로그인해요"
+          : "연결됨 · 지금은 유일한 로그인 방법이라 끊을 수 없어요"}
+      action={!account.kakao
+        ? <button className={setup} onClick={connect}>연결하기</button>
+        : account.password && <button className={quiet} disabled={busy} onClick={unlink}>연결 끊기</button>}
+    />
   );
 }
 

@@ -41,3 +41,20 @@ export function timeLabel(at: number): string {
   const day = toDay(new Date(at));
   return day === today() ? `${Math.floor(minutes / 60)}시간 전` : dayLabel(day);
 }
+
+const DUE_GROUPS = ["지남", "오늘", "내일", "7일 안", "나중에", "기한 없음"] as const;
+export type DueGroup = (typeof DUE_GROUPS)[number];
+
+/** 기한이 가까운 순서로 묶는다. 묶음 안에서는 날짜순, 같은 날이면 원래 순서를 지킨다. 빈 묶음은 뺀다. */
+export function groupByDue<T extends { dueDate: string | null }>(list: T[], now = today()): [DueGroup, T[]][] {
+  const tomorrow = today(1);
+  const week = today(7);
+  const groups = DUE_GROUPS.map((g) => [g, [] as T[]] as [DueGroup, T[]]);
+  for (const c of list) {
+    const d = c.dueDate;
+    const i = !d ? 5 : d < now ? 0 : d === now ? 1 : d === tomorrow ? 2 : d <= week ? 3 : 4;
+    groups[i][1].push(c);
+  }
+  for (const [g, items] of groups) if (g !== "기한 없음") items.sort((a, b) => (a.dueDate! < b.dueDate! ? -1 : a.dueDate! > b.dueDate! ? 1 : 0));
+  return groups.filter(([, items]) => items.length > 0);
+}

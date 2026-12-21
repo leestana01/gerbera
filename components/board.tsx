@@ -11,7 +11,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { uid } from "@/lib/client/data";
 import { finishedAt } from "@/lib/apply";
-import { dayLabel, toDay, today, useToday } from "@/lib/client/date";
+import { dayLabel, groupByDue, toDay, today, useToday } from "@/lib/client/date";
 import { STATUS_LABEL, STATUSES, type Board as BoardData, type Card, type Status } from "@/lib/types";
 import { RequestDelete, useDeleteCard, useShareCards } from "./card-actions";
 import { Calendar, Comment, Parent, Plus, StatusGlyph } from "./icons";
@@ -52,6 +52,7 @@ export function Board({ board, only, selectedId, onOpen, onOpenShared }: {
   const { share, shareAll } = useShareCards(board.id);
   const [tab, setTab] = useState<Lane>("todo");
   const track = useRef<HTMLDivElement>(null);
+  const now = useToday();
 
   const cards = useMemo(() => new Map(board.cards.map((c) => [c.id, c])), [board.cards]);
   const settled = useMemo(() => {
@@ -191,14 +192,14 @@ export function Board({ board, only, selectedId, onOpen, onOpenShared }: {
                   )}
                 </>
               )}
-              <SortableContext items={columns[s]} strategy={verticalListSortingStrategy}>
-                <ul aria-label={STATUS_LABEL[s]} className="flex flex-col gap-2">
-                  {columns[s].map((id) => {
-                    const card = cards.get(id);
-                    return card && <SortableRow key={id} {...rowProps(card)} />;
-                  })}
-                </ul>
-              </SortableContext>
+              <Cards
+                ids={columns[s]}
+                cards={cards}
+                label={STATUS_LABEL[s]}
+                byDue={s === "todo" || s === "doing"}
+                now={now}
+                row={(card, hideDue) => <SortableRow key={card.id} {...rowProps(card)} hideDue={hideDue} />}
+              />
             </Column>
           ))}
         </div>
@@ -254,6 +255,47 @@ function ShareDrop() {
     >
       <StatusGlyph status="shared" /> 공유 완료로 놓기
     </div>
+  );
+}
+
+/**
+ * 작업 전·중 열에서는 기한이 있는 카드를 위로 올려 가까운 날부터 묶어 보인다.
+ * 기한이 없는 카드는 그 아래에 손으로 정한 순서대로 둔다. 기한이 하나도 없으면 묶지 않는다.
+ */
+function Cards({ ids, cards, label, byDue, now, row }: {
+  ids: string[];
+  cards: Map<string, Card>;
+  label: string;
+  byDue: boolean;
+  now: string;
+  row: (card: Card, hideDue: boolean) => ReactNode;
+}) {
+  const list = ids.flatMap((id) => cards.get(id) ?? []);
+  const groups = byDue && list.some((c) => c.dueDate) ? groupByDue(list, now) : null;
+  // 끌기 정렬은 화면에 보이는 순서를 알아야 한다.
+  const order = groups ? groups.flatMap(([, g]) => g.map((c) => c.id)) : ids;
+  return (
+    <SortableContext items={order} strategy={verticalListSortingStrategy}>
+      {groups ? (
+        <div className="flex flex-col gap-3">
+          {groups.map(([group, g]) => (
+            <section key={group} aria-label={`${label}, ${group}`}>
+              <h3 className={cx("flex h-6 items-center gap-1.5 px-1.5 text-xs", group === "지남" ? "font-medium text-gerbera" : "text-soft")}>
+                {group}
+                <span className={cx("tabular-nums", group !== "지남" && "text-faint")}>{g.length}</span>
+              </h3>
+              <ul className="flex flex-col gap-2">
+                {g.map((c) => row(c, group === "오늘" || group === "내일"))}
+              </ul>
+            </section>
+          ))}
+        </div>
+      ) : (
+        <ul aria-label={label} className="flex flex-col gap-2">
+          {list.map((c) => row(c, false))}
+        </ul>
+      )}
+    </SortableContext>
   );
 }
 
@@ -339,6 +381,8 @@ type RowProps = {
   onMove: (status: Status) => void;
   onRestore: () => void;
   onDelete?: () => void;
+  /** 묶음 제목이 이미 날짜를 말해 주면 카드에서는 뺀다. */
+  hideDue?: boolean;
 };
 
 function SortableRow(props: RowProps) {
@@ -354,14 +398,15 @@ function SortableRow(props: RowProps) {
   );
 }
 
-function Row({ card, board, source, selected, onOpen, onMove, onRestore, onDelete, handle }: RowProps & { handle?: object }) {
+function Row({ card, board, source, selected, onOpen, onMove, onRestore, onDelete, handle, hideDue }: RowProps & { handle?: object }) {
   const items = card.checklists.flatMap((l) => l.items);
   const done = items.filter((i) => i.done).length;
   const people = card.assignees.flatMap((id) => board.members.find((m) => m.id === id) ?? []);
   const finished = card.status === "done";
   const overdue = card.dueDate !== null && !finished && card.dueDate < today();
   const requester = board.members.find((m) => m.id === card.deleteBy);
-  const hasMeta = card.dueDate || items.length > 0 || card.comments > 0;
+  const due = hideDue ? null : card.dueDate;
+  const hasMeta = due || items.length > 0 || card.comments > 0;
 
   return (
     <div className={cx("card relative flex items-start pl-1.5", selected && "card-on")}>
@@ -398,9 +443,9 @@ function Row({ card, board, source, selected, onOpen, onMove, onRestore, onDelet
         {hasMeta && (
           <div className="mt-2 flex min-h-5 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-soft">
             {items.length > 0 && <Progress done={done} total={items.length} />}
-            {card.dueDate && (
+            {due && (
               <span className={cx("flex flex-none items-center gap-1", overdue && "font-medium text-gerbera")}>
-                <Calendar width={12} height={12} />{dayLabel(card.dueDate)}
+                <Calendar width={12} height={12} />{dayLabel(due)}
               </span>
             )}
             {card.comments > 0 && (

@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { mutate } from "swr";
 import { MY, useMyCards } from "@/lib/client/data";
-import { dayLabel, today } from "@/lib/client/date";
+import { dayLabel, groupByDue, today } from "@/lib/client/date";
 import { toast } from "@/lib/client/toast";
 import { isFinished } from "@/lib/apply";
 import { STATUS_LABEL, type MyCard, type Status } from "@/lib/types";
@@ -14,17 +14,6 @@ import { StatusGlyph } from "./icons";
 import { Invitations } from "./invitations";
 import { useAct, useCreateSchedule, useSession } from "./session";
 import { cx, StatusMenu } from "./ui";
-
-function group(cards: MyCard[]) {
-  const now = today();
-  const week = today(7);
-  const buckets: [string, MyCard[]][] = [["지남", []], ["오늘", []], ["7일 안", []], ["나중에", []], ["기한 없음", []]];
-  for (const c of cards) {
-    const i = !c.dueDate ? 4 : c.dueDate < now ? 0 : c.dueDate === now ? 1 : c.dueDate <= week ? 2 : 3;
-    buckets[i][1].push(c);
-  }
-  return buckets.filter(([, list]) => list.length > 0);
-}
 
 export function MyWork() {
   const { schedules } = useSession();
@@ -48,7 +37,7 @@ export function MyWork() {
           ) : cards?.length === 0 ? (
             <p className="pt-10 text-soft">지금 맡은 일이 없어요. 일정을 열어 카드를 만들면 여기에 모입니다.</p>
           ) : (
-            cards && group(cards).map(([label, list]) => (
+            cards && groupByDue(cards).map(([label, list]) => (
               <section key={label} className="pt-6">
                 <h2 className={cx("pb-1 text-xs", label === "지남" ? "text-gerbera" : "text-faint")}>{label}</h2>
                 <ul>{list.map((c) => <Row key={c.id} card={c} />)}</ul>

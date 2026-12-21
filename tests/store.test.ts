@@ -4,7 +4,7 @@ import { after, before, beforeEach, test } from "node:test";
 import { applyOp } from "../lib/apply.ts";
 import { opSchema, type Op } from "../lib/ops.ts";
 import {
-  changePassword, confirmPassword, createSession, destroySession, finishEmailChange, finishReset, finishSignup, peekReset,
+  changePassword, claimKakao, confirmPassword, createSession, kakaoSignIn, linkKakao, unlinkKakao, destroySession, finishEmailChange, finishReset, finishSignup, peekReset,
   renewCode, signIn, startEmailChange, startReset, startSignup, userFromToken,
 } from "../lib/server/auth.ts";
 import { openDb, sweep, type Database } from "../lib/server/db.ts";
@@ -21,7 +21,7 @@ let root: string;
 
 const make = async (name: string) => {
   const user = { id: uid(), email: `${name}@example.com`, name };
-  await db.run("INSERT INTO users VALUES (?, ?, ?, 'x.x', 0)", user.id, user.email, name);
+  await db.run("INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, 'x.x', 0)", user.id, user.email, name);
   return user;
 };
 const linkOf = async (manager: User, scheduleId: string, mode: "open" | "approve" = "open") => {
@@ -690,4 +690,51 @@ test("공유 완료된 카드와 연결된 아이템도 완료 상태로 연동�
   assert.equal((await card(linked)).status, "shared");
   await act(staff, { type: "item.toggle", id: i, done: false }, root);
   assert.equal((await card(linked)).status, "todo");
+});
+
+/* ── 카카오 ─────────────────────────────────────────────────────────── */
+
+const kakaoUser = (id: string, email: string | null = `${id}@kakao.test`, name: string | null = "카톡") => ({ id, email, name });
+
+test("카카오: 처음이면 비밀번호 없는 계정을 만들고, 다음부터는 회원번호로 들어온다", async () => {
+  const first = await kakaoSignIn(db, kakaoUser("k1", "new@example.com", "새사람"));
+  assert.equal(first.kind, "signed-in");
+  const again = await kakaoSignIn(db, kakaoUser("k1", "changed@example.com"));
+  assert.deepEqual(again, first);
+  const user = (first as { user: User }).user;
+  assert.deepEqual((await bootstrap(db, user)).account, { password: false, kakao: true, kakaoReady: false });
+  // 비밀번호가 없으니 이메일 로그인은 안 되고, 본인 확인은 이메일로 한다.
+  await assert.rejects(signIn(db, "new@example.com", ""), /맞지 않아요/);
+  await assert.rejects(confirmPassword(db, user, "other@example.com"), /달라요/);
+  await confirmPassword(db, user, " NEW@example.com ");
+  await assert.rejects(unlinkKakao(db, user.id), /비밀번호를 먼저/);
+  await changePassword(db, user, "gerbera flower", "keep");
+  assert.equal((await signIn(db, "new@example.com", "gerbera flower")).id, user.id);
+  await unlinkKakao(db, user.id);
+  assert.deepEqual((await bootstrap(db, user)).account, { password: true, kakao: false, kakaoReady: false });
+});
+
+test("카카오: 이미 있는 이메일이면 계정을 만들지 않고, 그 계정으로 로그인해야 연결된다", async () => {
+  const result = await kakaoSignIn(db, kakaoUser("k2", staff.email));
+  assert.equal(result.kind, "existing");
+  const { token } = result as { token: string };
+  assert.equal((await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM users WHERE email = ?", staff.email))!.n, 1);
+  // 다른 사람이 로그인하면 붙지 않고, 표는 한 번 쓰면 사라진다.
+  assert.equal(await claimKakao(db, token, outsider), null);
+  assert.equal(await claimKakao(db, token, staff), null);
+  const retry = (await kakaoSignIn(db, kakaoUser("k2", staff.email))) as { token: string };
+  assert.equal(await claimKakao(db, retry.token, staff), "linked");
+  assert.deepEqual(await kakaoSignIn(db, kakaoUser("k2", "anything@example.com")), { kind: "signed-in", user: staff });
+});
+
+test("카카오: 확인된 이메일이 없으면 가입하지 않는다", async () => {
+  assert.deepEqual(await kakaoSignIn(db, kakaoUser("k3", null)), { kind: "no-email" });
+  assert.equal((await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM users WHERE kakao_id = 'k3'"))!.n, 0);
+});
+
+test("카카오: 한 카카오 계정은 한 계정에만, 한 계정에는 한 카카오 계정만", async () => {
+  assert.equal(await linkKakao(db, boss.id, "k4"), "linked");
+  assert.equal(await linkKakao(db, boss.id, "k4"), "linked");
+  assert.equal(await linkKakao(db, staff.id, "k4"), "taken");
+  assert.equal(await linkKakao(db, boss.id, "k5"), "other");
 });

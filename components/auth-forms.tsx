@@ -7,6 +7,7 @@ import { post } from "@/lib/client/data";
 import { setPendingSignup, usePendingSignup } from "@/lib/client/pending-signup";
 import { CodeForm, EmailField, ErrorText, Field, NewPasswordFields, PasswordField, text, useSubmit } from "./form";
 import { safeNext } from "@/lib/next-path";
+import { KakaoSymbol } from "./icons";
 import { cx } from "./ui";
 
 const useNext = () => safeNext(useSearchParams().get("next"));
@@ -28,19 +29,76 @@ const TextLink = ({ href, children }: { href: string; children: ReactNode }) => 
 );
 const form = "flex flex-col gap-5";
 
-export function LoginForm() {
+/** 카카오 로그인 버튼 가이드: 노란 바탕, 검은 심볼, 85% 검은 글자 */
+function KakaoButton({ next, children }: { next: string; children: ReactNode }) {
+  return (
+    <a
+      href={withQuery("/api/auth/kakao", { ...(next !== "/" && { next }) })}
+      className="btn h-11 gap-2 bg-[#FEE500] text-base text-black/85 hover:brightness-95"
+    >
+      <KakaoSymbol /> {children}
+    </a>
+  );
+}
+
+const withQuery = (path: string, query: Record<string, string>) => {
+  const q = new URLSearchParams(query).toString();
+  return q ? `${path}?${q}` : path;
+};
+
+const Or = () => (
+  <div className="flex items-center gap-3 text-xs text-faint" aria-hidden>
+    <span className="h-px flex-1 bg-line" />또는<span className="h-px flex-1 bg-line" />
+  </div>
+);
+
+/** 카카오에서 돌아왔을 때 무슨 일이 있었는지 */
+function KakaoNotice({ next }: { next: string }) {
+  const params = useSearchParams();
+  const kakao = params.get("kakao");
+  const email = params.get("email");
+  if (!kakao) return null;
+  if (kakao === "email") {
+    return (
+      <div className="flex flex-col gap-2 rounded-lg bg-lane px-3.5 py-3 text-soft" role="status">
+        <p>카카오에서 확인된 이메일을 받지 못했어요. 이메일 제공에 동의해야 가입할 수 있어요.</p>
+        <a className="w-fit font-medium text-ink underline underline-offset-4" href={withQuery("/api/auth/kakao", { ask: "email", ...(next !== "/" && { next }) })}>
+          이메일 제공에 동의하고 다시 하기
+        </a>
+      </div>
+    );
+  }
+  const message: Record<string, ReactNode> = {
+    existing: <>
+      <span className="font-medium text-ink">{email}</span> 로 가입한 계정이 있어요. 그 계정으로 로그인하면 카카오 계정이 함께 연결돼요.
+    </>,
+    cancelled: "카카오 로그인을 취소했어요.",
+    expired: "시간이 지났어요. 처음부터 다시 해 주세요.",
+    failed: "카카오 로그인에 실패했어요. 잠시 후 다시 해 주세요.",
+  };
+  return message[kakao] ? <p className="rounded-lg bg-lane px-3.5 py-3 text-soft" role="status">{message[kakao]}</p> : null;
+}
+
+/** 로그인하면서 미뤄 둔 카카오 연결을 마쳤다면 들어간 화면에서 알린다. */
+const after = (next: string, kakao: string | null | undefined) => (kakao ? withQuery(next, { kakao }) : next);
+
+export function LoginForm({ kakao }: { kakao: boolean }) {
   const next = useNext();
   const hint = useEmailHint();
+  const linking = useSearchParams().get("kakao") === "existing";
   const { busy, error, onSubmit } = useSubmit(async (data) => {
-    await post("/api/auth/signin", {
+    const result = await post<{ kakao: string | null }>("/api/auth/signin", {
       email: text(data, "email"), password: text(data, "password"), remember: data.has("remember"),
     });
-    enter(next);
+    enter(after(next, result.kakao));
     await new Promise(() => {}); // 화면이 넘어갈 때까지 버튼을 잠가 둔다.
   });
   return (
     <form onSubmit={onSubmit} className={form}>
       <Title>로그인</Title>
+      <KakaoNotice next={next} />
+      {/* 기존 계정에 연결하려고 돌아왔다면 비밀번호 로그인만 보인다. */}
+      {kakao && !linking && <><KakaoButton next={next}>카카오 로그인</KakaoButton><Or /></>}
       <EmailField autoComplete="username" className="text-base" defaultValue={hint} />
       <PasswordField label="비밀번호" name="password" autoComplete="current-password" className="text-base" />
       <div className="flex items-center justify-between text-soft">
@@ -56,7 +114,7 @@ export function LoginForm() {
   );
 }
 
-export function SignupForm() {
+export function SignupForm({ kakao }: { kakao: boolean }) {
   const next = useNext();
   const hint = useEmailHint();
   const pending = usePendingSignup();
@@ -88,6 +146,7 @@ export function SignupForm() {
       {/* 이메일을 고치러 돌아왔을 때 적은 내용이 남아 있도록 숨기기만 한다. */}
       <form onSubmit={onSubmit} className={cx(form, pending && "hidden")}>
         <Title>계정 만들기</Title>
+        {kakao && <><KakaoButton next={next}>카카오로 시작하기</KakaoButton><Or /></>}
         <Field label="이름" name="name" required maxLength={30} autoComplete="name" pattern=".*\S.*" title="이름을 적어 주세요" placeholder="동료에게 보이는 이름" className="text-base" />
         <EmailField className="text-base" defaultValue={hint} hint={hint ? "초대받은 이메일이에요. 이 주소로 가입해야 바로 참여할 수 있어요" : "로그인과 비밀번호 찾기에 써요"} />
         <NewPasswordFields className="text-base" />
@@ -133,8 +192,8 @@ export function ForgotForm() {
 
 export function ResetForm({ token, email }: { token: string; email: string }) {
   const { busy, error, onSubmit } = useSubmit(async (data) => {
-    await post("/api/auth/reset", { token, password: text(data, "password") });
-    enter("/");
+    const result = await post<{ kakao: string | null }>("/api/auth/reset", { token, password: text(data, "password") });
+    enter(after("/", result.kakao));
     await new Promise(() => {});
   });
   return (

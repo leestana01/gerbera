@@ -172,4 +172,16 @@ export const MIGRATIONS: string[][] = [
         (SELECT MAX(a.created_at) FROM activities a WHERE a.card_id = cards.id AND a.kind IN ('status', 'restored') AND a.text = 'done'), created_at)
       WHERE completed_at IS NULL AND (status = 'done' OR (status = 'delete_requested' AND prev_status = 'done'))`,
   ],
+  [
+    // 카카오로만 가입한 사람은 비밀번호가 없다. 나중에 정하면 이메일로도 로그인할 수 있다.
+    "ALTER TABLE users MODIFY password_hash VARCHAR(255) NULL",
+    "ALTER TABLE users ADD COLUMN kakao_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL, ADD UNIQUE KEY kakao (kakao_id)",
+    // 이미 가입된 이메일의 카카오 계정. 그 계정으로 로그인해야 연결된다.
+    `CREATE TABLE IF NOT EXISTS kakao_pending (
+      token_hash ${HASH} PRIMARY KEY,
+      kakao_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      email VARCHAR(254) NOT NULL,
+      expires_at BIGINT NOT NULL
+    ) ${END}`,
+  ],
 ];

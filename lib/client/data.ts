@@ -134,7 +134,7 @@ export function createSchedule(
   );
   mutate<Bootstrap>(
     BOOTSTRAP,
-    { user, unread: session.unread, invitations: session.invitations, schedules: [...session.schedules, { id, parentId, name, role: "manager", mine: 0 }] },
+    { user, account: session.account, unread: session.unread, invitations: session.invitations, schedules: [...session.schedules, { id, parentId, name, role: "manager", mine: 0 }] },
     { revalidate: false },
   );
   const saved = dispatch({ type: "schedule.create", id, parentId, name }, id, user.id).then((result) => {

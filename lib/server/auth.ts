@@ -141,7 +141,15 @@ export async function signIn(db: Db, email: string, password: string): Promise<U
   return { id: row.id, email: row.email, name: row.name };
 }
 
+export const hasPassword = async (db: Db, userId: string) =>
+  (await db.get<{ hash: string | null }>("SELECT password_hash AS hash FROM users WHERE id = ?", userId))?.hash != null;
+
+/** 본인 확인. 카카오로만 가입해 비밀번호가 없는 계정은 지금 이메일을 다시 적게 한다. */
 export async function confirmPassword(db: Db, user: User, password: string) {
+  if (!(await hasPassword(db, user.id))) {
+    if (password.trim().toLowerCase() !== user.email) throw new AppError(400, "지금 쓰는 이메일과 달라요.");
+    return;
+  }
   await signIn(db, user.email, password).catch((error) => {
     throw error instanceof AppError ? new AppError(400, "현재 비밀번호가 맞지 않아요.") : error;
   });
@@ -212,6 +220,73 @@ export async function finishEmailChange(db: Db, user: User, ticket: string, code
   }
   await db.run("DELETE FROM password_resets WHERE user_id = ?", user.id);
   return email;
+}
+
+/* ── 카카오 ─────────────────────────────────────────────────────────── *
+ * 한 이메일에는 한 계정만 있다. 카카오 계정은 그 계정에 붙는 로그인 수단이다.
+ * 이미 가입된 이메일이면 바로 들어가지 않고, 그 계정으로 로그인해야 연결된다.
+ * 카카오 쪽 이메일만으로 기존 계정을 열어 주면 그 이메일의 주인이 아닌 사람도 들어갈 수 있다. */
+
+export type KakaoSignIn =
+  | { kind: "signed-in"; user: User }
+  | { kind: "existing"; token: string; email: string }
+  | { kind: "no-email" };
+
+export async function kakaoSignIn(
+  db: Db, profile: { id: string; email: string | null; name: string | null }, retried = false,
+): Promise<KakaoSignIn> {
+  const linked = await db.get<User>("SELECT id, email, name FROM users WHERE kakao_id = ?", profile.id);
+  if (linked) return { kind: "signed-in", user: linked };
+  if (!profile.email) return { kind: "no-email" };
+  if (await findByEmail(db, profile.email)) {
+    const token = newToken();
+    await db.run(
+      "INSERT INTO kakao_pending (token_hash, kakao_id, email, expires_at) VALUES (?, ?, ?, ?)",
+      sha(token), profile.id, profile.email, Date.now() + RESET_TTL,
+    );
+    return { kind: "existing", token, email: profile.email };
+  }
+  const user = { id: randomBytes(10).toString("hex"), email: profile.email, name: profile.name ?? profile.email.split("@")[0].slice(0, 30) };
+  try {
+    await db.run(
+      "INSERT INTO users (id, email, name, password_hash, kakao_id, created_at) VALUES (?, ?, ?, NULL, ?, ?)",
+      user.id, user.email, user.name, profile.id, Date.now(),
+    );
+  } catch (error) {
+    // 두 번 눌렀거나 그 사이 같은 이메일로 가입했다. 다시 보면 둘 중 하나로 정리된다.
+    if (isDuplicate(error) && !retried) return kakaoSignIn(db, profile, true);
+    throw error;
+  }
+  return { kind: "signed-in", user };
+}
+
+/** linked: 연결됨, taken: 다른 계정에 이미 연결된 카카오 계정, other: 이 계정에 다른 카카오 계정이 연결되어 있음 */
+export type KakaoLink = "linked" | "taken" | "other";
+
+export async function linkKakao(db: Db, userId: string, kakaoId: string): Promise<KakaoLink> {
+  try {
+    if (await db.run("UPDATE users SET kakao_id = ? WHERE id = ? AND kakao_id IS NULL", kakaoId, userId)) return "linked";
+  } catch (error) {
+    if (isDuplicate(error)) return "taken";
+    throw error;
+  }
+  const row = await db.get<{ kakaoId: string | null }>("SELECT kakao_id AS kakaoId FROM users WHERE id = ?", userId);
+  return row?.kakaoId === kakaoId ? "linked" : "other";
+}
+
+/** 카카오 로그인 때 미뤄 둔 연결을, 같은 이메일의 계정으로 로그인했을 때 마친다. */
+export async function claimKakao(db: Db, token: string, user: User): Promise<KakaoLink | null> {
+  const row = await db.get<{ kakaoId: string; email: string }>(
+    "SELECT kakao_id AS kakaoId, email FROM kakao_pending WHERE token_hash = ? AND expires_at > ?", sha(token), Date.now(),
+  );
+  await db.run("DELETE FROM kakao_pending WHERE token_hash = ?", sha(token));
+  if (!row || row.email !== user.email) return null;
+  return linkKakao(db, user.id, row.kakaoId);
+}
+
+export async function unlinkKakao(db: Db, userId: string) {
+  if (!(await hasPassword(db, userId))) throw new AppError(400, "비밀번호를 먼저 정해야 카카오 연결을 끊을 수 있어요.");
+  await db.run("UPDATE users SET kakao_id = NULL WHERE id = ?", userId);
 }
 
 /* ── 세션 ───────────────────────────────────────────────────────────── */

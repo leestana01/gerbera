@@ -81,3 +81,15 @@ export function Logo({ size = 18 }: { size?: number }) {
     </svg>
   );
 }
+
+/** 카카오 심볼(말풍선). 카카오 로그인 버튼 가이드의 모양을 따른다. */
+export function KakaoSymbol({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 18 18" aria-hidden>
+      <path
+        fill="currentColor"
+        d="M9 1.6c-4.5 0-8.1 2.8-8.1 6.3 0 2.2 1.5 4.2 3.8 5.3l-.8 2.9c-.1.3.2.5.4.3l3.4-2.3c.4.1.9.1 1.3.1 4.5 0 8.1-2.8 8.1-6.3S13.5 1.6 9 1.6z"
+      />
+    </svg>
+  );
+}

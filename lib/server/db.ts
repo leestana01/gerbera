@@ -170,7 +170,7 @@ const DAY = 24 * 60 * 60 * 1000;
 /** 만료된 인증 정보와, 되돌릴 수 있는 기간이 지난 삭제 항목을 비운다. */
 export async function sweep(db: Db) {
   const now = Date.now();
-  for (const table of ["sessions", "verifications", "password_resets", "invites"]) {
+  for (const table of ["sessions", "verifications", "password_resets", "invites", "kakao_pending"]) {
     await db.run(`DELETE FROM ${table} WHERE expires_at < ?`, now);
   }
   for (const table of ["items", "checklists", "cards"]) {

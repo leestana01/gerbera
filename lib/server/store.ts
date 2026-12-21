@@ -183,8 +183,12 @@ export async function bootstrap(db: Db, user: User): Promise<Bootstrap> {
   );
   // 상위 일정에 권한이 없으면 최상위처럼 보여 준다.
   const visible = new Set(schedules.map((s) => s.id));
+  const login = await db.get<{ password: number; kakao: number }>(
+    "SELECT password_hash IS NOT NULL AS password, kakao_id IS NOT NULL AS kakao FROM users WHERE id = ?", user.id,
+  );
   return {
     user: { id: user.id, email: user.email, name: user.name },
+    account: { password: Boolean(login?.password), kakao: Boolean(login?.kakao), kakaoReady: Boolean(process.env.KAKAO_REST_API_KEY) },
     schedules: schedules.map((s) => ({ ...s, parentId: s.parentId && visible.has(s.parentId) ? s.parentId : null })),
     unread: unread!.n,
     invitations: await db.all<Invitation>(

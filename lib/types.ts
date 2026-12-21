@@ -28,7 +28,10 @@ export type ScheduleNode = {
 /** 나에게 온, 아직 답하지 않은 초대 */
 export type Invitation = { id: string; scheduleName: string; inviterName: string | null; role: Role };
 
-export type Bootstrap = { user: User; schedules: ScheduleNode[]; unread: number; invitations: Invitation[] };
+/** 로그인 수단. kakaoReady 는 이 서버에 카카오 로그인이 설정되어 있는지 */
+export type Account = { password: boolean; kakao: boolean; kakaoReady: boolean };
+
+export type Bootstrap = { user: User; account: Account; schedules: ScheduleNode[]; unread: number; invitations: Invitation[] };
 
 export type Member = User & {
   role: Role;

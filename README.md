@@ -67,6 +67,6 @@ npm run lint && npm run typecheck
 
 ## 배포
 
-`develop` → dev, `main` → prod. GitHub Actions 가 검사 후 이미지를 GHCR 에 올리고(`dev-N`, `prod-N`), gitops 저장소의 태그가 바뀌면 ArgoCD 가 배포한다.
+`develop` 은 검사만 하고, `main` 만 운영에 배포한다(dev 서버는 없다). GitHub Actions 가 검사 후 이미지를 GHCR 에 올리고(`prod-N`), gitops 저장소의 태그가 바뀌면 ArgoCD 가 배포한다.
 
 DB 비밀번호와 SMTP 인증 정보는 각 네임스페이스의 Secret `gerbera-mysql`, `gerbera-smtp` 에서, 카카오 키는 `gerbera-kakao`(없어도 된다)에서 읽는다.
